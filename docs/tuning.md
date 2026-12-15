@@ -791,3 +791,8 @@ measurement of time blocked on compilation.
   and leave it off (`0`) when benchmarking frame rate.
 
 
+### Packed RT position copies
+
+Set `WINMAC_METAL_RT_PACKED=1` to test a specialized copy kernel for tightly packed,
+untransformed Float3 positions. Other geometry uses the general decoder. The
+switch defaults to off.
