@@ -2423,18 +2423,45 @@ mod host {
 
     /// Raw values, no dead zone: titles apply their own.
     pub(super) fn convert(pad: &XINPUT_GAMEPAD) -> PadState {
+        // `WINMAC_PAD_RIGHT_SWAP=1` (from ApplePickerVI) for generic USB pads (PS2-style
+        // 0079:0006 through macOS's GameController) whose right stick arrives with
+        // X and Y crossed and flipped: right gave camera down, down gave turn right.
+        static RIGHT_SWAP: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var("WINMAC_PAD_RIGHT_SWAP").as_deref() == Ok("1"));
+        // `WINMAC_PAD_R1_FIRE=1`: that pad's R2 never reaches XInput, so R1 is the
+        // right trigger (fire, accelerate) and R3 takes R1's place (cover).
+        static R1_FIRE: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var("WINMAC_PAD_R1_FIRE").as_deref() == Ok("1"));
         let stick = |v: i16| (f32::from(v) / 32767.0).max(-1.0);
+        let mut held = pad.wButtons;
+        let mut right_trigger = f32::from(pad.bRightTrigger) / 255.0;
+        if *R1_FIRE {
+            if held & XINPUT_GAMEPAD_RIGHT_SHOULDER != 0 {
+                right_trigger = 1.0;
+            }
+            let r3 = held & XINPUT_GAMEPAD_RIGHT_THUMB != 0;
+            held &= !(XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_RIGHT_THUMB);
+            if r3 {
+                held |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
+            }
+        }
         PadState {
             buttons: BUTTONS
                 .iter()
-                .filter(|(host, _)| pad.wButtons & host != 0)
+                .filter(|(host, _)| held & host != 0)
                 .fold(0, |all, (_, bit)| all | bit),
             left_trigger: f32::from(pad.bLeftTrigger) / 255.0,
-            right_trigger: f32::from(pad.bRightTrigger) / 255.0,
+            right_trigger,
             left_x: stick(pad.sThumbLX),
             left_y: stick(pad.sThumbLY),
-            right_x: stick(pad.sThumbRX),
-            right_y: stick(pad.sThumbRY),
+            right_x: if *RIGHT_SWAP { -stick(pad.sThumbRY) } else { stick(pad.sThumbRX) },
+            // Its RX also echoes the left stick's X (macOS GameController): the
+            // camera's up/down is held while the left stick leans sideways.
+            right_y: if *RIGHT_SWAP {
+                if stick(pad.sThumbLX).abs() > 0.2 { 0.0 } else { -stick(pad.sThumbRX) }
+            } else {
+                stick(pad.sThumbRY)
+            },
         }
     }
 

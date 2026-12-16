@@ -95,6 +95,11 @@ d WINMAC_HEAP_SYNC_FAST 1;       d WINMAC_EXPOSURE_REALTIME 1
 d WINMAC_VIEW_INLINE all
 d WINMAC_HALVES_LDS_ROUNDS 1;     d WINMAC_PLACED_AT_ONCE keep
 d WINMAC_INPUT_LATCH 1;           d WINMAC_INPUT_REFOCUS 1
+# Local (from ApplePickerVI, 2026-12-14): the user's generic USB pad (PS2-style 0079:0006): right stick crossed and
+# flipped, R2 never arrives (R1 fires, R3 is R1); SDL keeps pad events in the background and leaves Nintendo HID alone.
+d WINMAC_PAD_RIGHT_SWAP 1;        d WINMAC_PAD_R1_FIRE 1
+d SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS 1
+d SDL_JOYSTICK_HIDAPI_SWITCH 0;   d SDL_JOYSTICK_HIDAPI_JOY_CONS 0
 # PC keyboard and mouse controls: click the window to capture the mouse for the camera, left / right click are the
 # triggers, F6 or Option+Esc gives the cursor back. The settings menu's Controls page (F10) sets the mouse speed.
 # WINMAC_KEYMAP=xbox restores the pre-PR #21 layout, including F8 and separate controller slots.
