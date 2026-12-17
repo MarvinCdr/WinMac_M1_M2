@@ -331,6 +331,7 @@ mod memory_tests;
 mod mesh_probe_tests;
 mod mesh_size;
 mod own_bits;
+mod meshexact;
 mod postfx;
 pub use postfx::{Strips, postfx_strips_for, with_postfx_strips};
 mod water;
