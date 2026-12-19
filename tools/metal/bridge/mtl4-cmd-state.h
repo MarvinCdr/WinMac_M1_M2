@@ -234,6 +234,10 @@ static void mtl4_wake_all_waiters(void)
     u64 shown = atomic_load_explicit(&mtl4_disp_val, memory_order_acquire);
     if (mtl4_disp_ev && shown > mtl4_disp_ev.signaledValue) mtl4_disp_ev.signaledValue = shown;
     if (completion_word && serial > 0) {
+    if (event && last_serial > event.signaledValue) event.signaledValue = last_serial;
+    if (mtl4_xev && mtl4_xval > mtl4_xev.signaledValue) mtl4_xev.signaledValue = mtl4_xval;
+    drain_shared_wake_all();
+    if (completion_word && last_serial > 0) {
         u64 seen = atomic_load(completion_word);
         while (seen < serial && !atomic_compare_exchange_weak(completion_word, &seen, serial)) {}
     }
