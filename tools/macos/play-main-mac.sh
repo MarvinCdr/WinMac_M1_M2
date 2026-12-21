@@ -308,7 +308,7 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # without it no target went): cutscenes and new areas left theirs behind, 1920x1088 targets 6 -> 19 alive in 75 min
   # of Series X; with it 65 targets (319 MiB) went in 31 min and render-target heaps stayed at 0.69 GiB. Played on
   # Apple family 10 (M5 Pro) only. 0 turns it off.
-  d WINMAC_METAL_TARGET_EVICT_ANY 1
+  d WINMAC_METAL_TARGET_EVICT_ANY 0   # local: 1 gave fatal Metal 4 GPU faults on this M2 Pro (2026-12-21, v0.1.15)
   # Overhead wires drawn again at output resolution after the upscale: the title draws them with conservative
   # rasterization, which Apple GPUs lack, so they came out thin and broken (dotted against the sky) with MetalFX and
   # FSR 4 alike; with it they are solid, anti-aliased lines. Played on Apple family 10 (M5 Pro) only. 0 turns it off.
