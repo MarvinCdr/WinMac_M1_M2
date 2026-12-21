@@ -420,7 +420,10 @@ static NSString *const PRESENT_SOURCE = @
     "fragment float4 panel_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
     "    uint2 size = uint2(plane.get_width(), plane.get_height());\n"
     "    uint2 at = min(uint2(v.uv), size - 1);\n"
-    "    return float4(out_colour(plane.read(at).rgb), 1);\n"
+    "    float4 t = plane.read(at);
+"
+    "    return float4(out_colour(t.rgb), t.a);
+"
     "}\n";
 
 // What the environment asks for; the settings menu changes `fps_overlay_on` while the title runs (entry 18).
@@ -832,7 +835,12 @@ static id<MTLRenderPipelineState> make_present_pipeline(int pq)
     fps_hud_pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
     // The layer's own panels (entry 18): the counter's rectangle, a texture's texels in it.
     d.fragmentFunction = [library newFunctionWithName:@"panel_fragment"];
-    d.colorAttachments[0].blendingEnabled = NO;
+    // Blended by alpha: the layer's own panels are opaque (255), a mod's overlay is not.
+    d.colorAttachments[0].blendingEnabled = YES;
+    d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
+    d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
     panel_pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
     return hdr_pick_present(pq);
 }

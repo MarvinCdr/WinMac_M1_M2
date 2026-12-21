@@ -1033,7 +1033,7 @@ impl Metal {
                     pitch: u64::from(*width) * 4,
                     pixels: pixels.as_ptr() as u64,
                     place: change.place,
-                    inset: u64::from(*inset),
+                    inset: *inset,
                     ..Default::default()
                 },
                 None => PanelArgs { op: 1, slot: change.place, ..Default::default() },
@@ -1131,6 +1131,8 @@ impl Metal {
             return;
         }
         HAS_LAYER.store(true, Ordering::Release);
+        // A mod's overlay (`winmac_overlay_*`) draws its picture for this present first.
+        crate::overlay::external::tick(p.size);
         // The settings menu's panel and what it changed, ahead of the present that shows them.
         if crate::overlay::mac::wanted() || crate::live::pending() {
             self.panels(p.size);

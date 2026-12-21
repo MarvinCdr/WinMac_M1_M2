@@ -556,14 +556,14 @@ pub(crate) mod mac {
     pub(crate) struct Change {
         pub(crate) place: u64,
         /// The picture to show there (width, height, rows of BGRA8 with no
-        /// space between them) and how far in from the edges; `None`:
-        /// nothing shows there any more.
-        pub(crate) picture: Option<(u32, u32, Vec<u8>, u32)>,
+        /// space between them) and how far in from the edges (the outside
+        /// overlay's: left | top << 32); `None`: nothing shows there any more.
+        pub(crate) picture: Option<(u32, u32, Vec<u8>, u64)>,
     }
 
     /// Whether a present has anything to ask [`changes`] for.
     pub(crate) fn wanted() -> bool {
-        super::shown() || SENT.load(Ordering::Acquire)
+        super::shown() || SENT.load(Ordering::Acquire) || super::external::pending()
     }
 
     /// What changed at each place since the bridge was last told, for a
@@ -610,11 +610,125 @@ pub(crate) mod mac {
                 let inset = if place == Place::Middle { 0 } else { look.px(CORNER_INSET) };
                 d.number = number;
                 d.sent = true;
-                out.push(Change { place: place as u64, picture: Some((picture.width, picture.height, pixels, inset)) });
+                out.push(Change { place: place as u64, picture: Some((picture.width, picture.height, pixels, u64::from(inset))) });
             }
             any |= d.sent;
         }
+        if let Some(picture) = super::external::take() {
+            out.push(Change { place: super::external::PLACE, picture });
+        }
         SENT.store(any, Ordering::Release);
         out
+    }
+}
+
+/// mac: an outside overlay's picture, through the four `winmac_overlay_*` calls `winmac.exe` exports for mods
+/// (ViceHook's ABI, from the WinMac-flash fork): a call registered to run on the presenting thread ahead of each
+/// present, straight-RGBA textures, and triangles that place one. Drawn as a fourth place over everything, at
+/// the pixel the triangles say, with its alpha. Only on the Metal backend.
+pub mod external {
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    /// The mod's per-present call: its pointer, the drawable's window (null here), and the drawable's size.
+    pub type Tick = unsafe extern "C" fn(user: *mut c_void, hwnd: *mut c_void, width: u32, height: u32);
+
+    /// The place's number in the bridge (entry 18): after the middle, corner and top.
+    pub(crate) const PLACE: u64 = 3;
+
+    static TICK: Mutex<Option<(Tick, usize)>> = Mutex::new(None);
+    static TEXTURES: Mutex<Option<HashMap<u64, (u32, u32, Vec<u8>)>>> = Mutex::new(None);
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    /// What shows: (width, height, BGRA rows, left, top) in the drawable's pixels; `None` nothing.
+    static SHOWN: Mutex<Option<(u32, u32, Vec<u8>, u32, u32)>> = Mutex::new(None);
+    /// The bridge has not been told about [`SHOWN`] yet.
+    static PENDING: AtomicBool = AtomicBool::new(false);
+
+    /// Registers the mod's per-present call; false when WinMac is not drawing with Metal (no present calls it).
+    pub fn register(tick: Tick, user: *mut c_void) -> bool {
+        // `WINMAC_MODS_OVERLAY=0`: no outside overlay (the mod keeps its own window, which Metal does not show).
+        if !crate::metal::on() || std::env::var("WINMAC_MODS_OVERLAY").is_ok_and(|v| v.trim() == "0") {
+            tracing::info!("overlay: an outside overlay asked to draw; refused (not Metal, or WINMAC_MODS_OVERLAY=0)");
+            return false;
+        }
+        *TICK.lock().unwrap_or_else(|e| e.into_inner()) = Some((tick, user as usize));
+        tracing::info!("overlay: an outside overlay (winmac_overlay_register) draws over the frames");
+        true
+    }
+
+    /// A texture of `width` x `height` straight RGBA texels; 0 when the size or pixels are not given.
+    pub fn create(width: u32, height: u32, rgba: &[u8]) -> u64 {
+        if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
+            return 0;
+        }
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id, (width, height, rgba.to_vec()));
+        id
+    }
+
+    pub fn destroy(id: u64) {
+        if let Some(t) = TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            t.remove(&id);
+        }
+    }
+
+    /// Shows `texture` stretched over the drawable's pixels `x0..x1`, `y0..y1` (nearest texel), or nothing.
+    // shortcut: one axis-aligned textured rectangle (all ViceHook sends); general triangles, clips and vertex
+    // colours are not drawn. Upgrade if another mod needs them.
+    pub fn show(texture: Option<(u64, f32, f32, f32, f32)>) {
+        let picture = texture.and_then(|(id, x0, y0, x1, y1)| {
+            let textures = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+            let (tw, th, rgba) = textures.as_ref()?.get(&id)?;
+            let (left, top) = (x0.max(0.0).round() as u32, y0.max(0.0).round() as u32);
+            let (w, h) = ((x1.round() as u32).saturating_sub(left), (y1.round() as u32).saturating_sub(top));
+            if w == 0 || h == 0 || w > 16384 || h > 16384 {
+                return None;
+            }
+            Some((w, h, resample(*tw, *th, rgba, w, h), left, top))
+        });
+        *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = picture;
+        PENDING.store(true, Ordering::Release);
+    }
+
+    /// `rgba` (`tw` x `th`) at `w` x `h`, nearest texel, as BGRA.
+    fn resample(tw: u32, th: u32, rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        for y in 0..h {
+            let sy = (u64::from(y) * u64::from(th) / u64::from(h)) as usize;
+            for x in 0..w {
+                let sx = (u64::from(x) * u64::from(tw) / u64::from(w)) as usize;
+                let at = (sy * tw as usize + sx) * 4;
+                out.extend_from_slice(&[rgba[at + 2], rgba[at + 1], rgba[at], rgba[at + 3]]);
+            }
+        }
+        out
+    }
+
+    /// Runs the mod's call, on the presenting thread ahead of a present to a drawable of `size`.
+    pub(crate) fn tick(size: (u64, u64)) {
+        let Some((tick, user)) = *TICK.lock().unwrap_or_else(|e| e.into_inner()) else { return };
+        // SAFETY: the function the mod registered, with the arguments its ABI names.
+        unsafe { tick(user as *mut c_void, std::ptr::null_mut(), size.0 as u32, size.1 as u32) };
+    }
+
+    pub(crate) fn pending() -> bool {
+        PENDING.load(Ordering::Acquire)
+    }
+
+    /// The change for the bridge, once: the picture (width, height, BGRA, left | top << 32) or `None`.
+    pub(crate) fn take() -> Option<Option<(u32, u32, Vec<u8>, u64)>> {
+        if !PENDING.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        Some(shown.as_ref().map(|(w, h, px, x, y)| (*w, *h, px.clone(), u64::from(*x) | u64::from(*y) << 32)))
+    }
+
+    #[test]
+    fn resample_doubles_and_swaps_to_bgra() {
+        let out = resample(1, 1, &[1, 2, 3, 4], 2, 2);
+        assert_eq!(out, [3, 2, 1, 4].repeat(4));
     }
 }

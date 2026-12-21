@@ -201,3 +201,90 @@ mod tests {
         );
     }
 }
+
+/// mac: the outside-overlay calls a mod finds on the executable (`GetProcAddress(GetModuleHandle(NULL), ...)`),
+/// as ViceHook calls them under WinMac's Metal backend (its WinMac ABI, from the WinMac-flash fork); exported by
+/// `winmac.def`. They draw through `winmac_gpu::overlay::external`.
+#[cfg(windows)]
+mod overlay_exports {
+    use std::ffi::c_void;
+    use winmac_gpu::overlay::external;
+
+    /// A vertex: position in the drawable's pixels, texture position, colour (ABGR).
+    #[repr(C)]
+    pub struct Vert {
+        x: f32,
+        y: f32,
+        _u: f32,
+        _v: f32,
+        _rgba: u32,
+    }
+
+    /// A draw: clip (left, top, right, bottom), texture, then which indices.
+    #[repr(C)]
+    pub struct Cmd {
+        _clip: [f32; 4],
+        texture: u64,
+        elems: u32,
+        idx_offset: u32,
+        vtx_offset: i32,
+        _pad: u32,
+    }
+
+    const _: () = assert!(size_of::<Vert>() == 20 && size_of::<Cmd>() == 40);
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn winmac_overlay_register(tick: Option<external::Tick>, user: *mut c_void) -> i32 {
+        tick.is_some_and(|tick| external::register(tick, user)) as i32
+    }
+
+    /// # Safety
+    /// `rgba` is `width * height * 4` readable bytes, or null.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn winmac_overlay_create_texture(width: u32, height: u32, rgba: *const u8) -> u64 {
+        if rgba.is_null() {
+            return 0;
+        }
+        // SAFETY: the caller's texels, as the ABI has them.
+        external::create(width, height, unsafe { std::slice::from_raw_parts(rgba, width as usize * height as usize * 4) })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn winmac_overlay_destroy_texture(texture: u64) {
+        external::destroy(texture);
+    }
+
+    /// # Safety
+    /// Each pointer is its count of readable items, or null with a count of 0.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn winmac_overlay_submit(
+        _width: f32,
+        _height: f32,
+        verts: *const Vert,
+        vert_count: u32,
+        idx: *const u16,
+        idx_count: u32,
+        cmds: *const Cmd,
+        cmd_count: u32,
+    ) {
+        /// # Safety
+        /// `p` is `n` readable items, or null.
+        unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
+            if p.is_null() || n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n as usize) } }
+        }
+        // SAFETY: as the caller promises.
+        let (verts, idx, cmds) = unsafe { (slice(verts, vert_count), slice(idx, idx_count), slice(cmds, cmd_count)) };
+        // The first textured draw, by the box around its vertices.
+        let shown = cmds.iter().filter(|c| c.texture != 0).find_map(|c| {
+            let at = c.idx_offset as usize;
+            let used = idx.get(at..at.checked_add(c.elems as usize)?)?;
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for &i in used {
+                let v = verts.get(usize::try_from(i64::from(i) + i64::from(c.vtx_offset)).ok()?)?;
+                (x0, y0, x1, y1) = (x0.min(v.x), y0.min(v.y), x1.max(v.x), y1.max(v.y));
+            }
+            (x1 > x0 && y1 > y0).then_some((c.texture, x0, y0, x1, y1))
+        });
+        external::show(shown);
+    }
+}

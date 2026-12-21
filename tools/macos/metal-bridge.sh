@@ -1656,14 +1656,15 @@ static id<MTLFXFrameInterpolator> mfx_get_frame_interpolator(
 // the processor, BGRA8, as large in the drawable's pixels as it is; each place has one, drawn last over every picture
 // presented, the made frames too. Called on the presenting thread, ahead of the present.
 //   op 0: the picture of place `slot` (`width` x `height`, rows `pitch` bytes apart at `pixels`), put at `place` (0 the
-//         middle, 1 the top left corner, 2 the middle of the top), `inset` pixels in from the edges there.
+//         middle, 1 the top left corner, 2 the middle of the top, 3 a mod's overlay (winmac_overlay_*) at pixel
+//         `inset` & 0xffffffff, `inset` >> 32), `inset` pixels in from the edges there. Blended by the texels' alpha.
 //   op 1: place `slot` shows nothing.
 //   op 2: option `slot` becomes `value`; `value` returns what it is now and `ok` whether this Mac has it.
 //         0: MetalFX frame interpolation (0 off, 1 on, 2 as WINMAC_METALFX_FG says);
 //         1: the frame-rate counter (0 off, 1 on, 2 as WINMAC_METAL_FPS_OVERLAY says);
 //         2: the present filter (0 nearest, 1 linear, 2 MetalFX spatial, 3 as WINMAC_METAL_PRESENT_FILTER says);
 //         3: frame interpolation's mended motion vectors and real camera (0 off, 1 on, 2 as WINMAC_METALFX_FG_CLEAN says).
-#define PANELS 3
+#define PANELS 4
 static os_unfair_lock panel_lock = OS_UNFAIR_LOCK_INIT;
 static id<MTLTexture> panel_tex[PANELS];
 static u64 panel_place[PANELS], panel_inset[PANELS];
@@ -1771,8 +1772,8 @@ static void draw_panels(id<MTLRenderCommandEncoder> encoder, MTLViewport viewpor
         struct fps_hud_uniform u;
         memset(&u, 0, sizeof u);
         u64 place = i < PANELS ? pplace[i] : 1;
-        u.rect[0] = place == 1 ? inset : floorf((tw - w) * 0.5f);
-        u.rect[1] = place == 0 ? floorf((th - h) * 0.5f) : inset;
+        u.rect[0] = place == 3 ? (float)(pinset[i] & 0xffffffffu) : place == 1 ? inset : floorf((tw - w) * 0.5f);
+        u.rect[1] = place == 3 ? (float)(pinset[i] >> 32) : place == 0 ? floorf((th - h) * 0.5f) : inset;
         u.rect[2] = w;
         u.rect[3] = h;
         u.inv_target[0] = tw > 0.0f ? 1.0f / tw : 0.0f;

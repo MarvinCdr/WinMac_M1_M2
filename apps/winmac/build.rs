@@ -36,6 +36,12 @@ use std::time::SystemTime;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // The calls mods find on the executable (src/mods.rs): exported through the MinGW linker's .def input.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let def = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by Cargo")).join("winmac.def");
+        println!("cargo:rerun-if-changed={}", def.display());
+        println!("cargo:rustc-link-arg-bins={}", def.display());
+    }
     replacements();
 }
 
