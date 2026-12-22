@@ -173,9 +173,9 @@ build_cargo() {
 ensure_windows_build() {
     [ -z "${_WINMAC_WIN_BUILT:-}" ] || return 0
     if [ "${WINMAC_DIAGNOSTICS:-0}" = 1 ]; then
-        build_cargo build --quiet --release -p winmac --features diagnostics --target "$TARGET"
+        build_cargo build --quiet --release -p winmac --features diagnostics --target "$TARGET" || return 1
     else
-        build_cargo build --quiet --release -p winmac --target "$TARGET"
+        build_cargo build --quiet --release -p winmac --target "$TARGET" || return 1
     fi
     _WINMAC_WIN_BUILT=1
 }
@@ -393,7 +393,7 @@ run_pack_pipelines_step() {
     if [ -n "${NATIVE_WINMAC:-}" ]; then
         run_logged_step "$_log" env WINMAC_PREBUILD=1 WINMAC_PREWARM="$_mode" "$NATIVE_WINMAC" translate --cache --pipelines --jobs "$_jobs" "$native_pack"
     else
-        ensure_windows_build
+        ensure_windows_build || return 1
         run_logged_step "$_log" env WINMAC_PREBUILD=1 WINMAC_PREWARM="$_mode" "$WINE" "$target_dir/$TARGET/release/winmac.exe" translate --cache --pipelines --jobs "$_jobs" "$pack"
     fi
 }
