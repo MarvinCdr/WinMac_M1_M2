@@ -280,9 +280,12 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   case "${WINMAC_OUTPUT:-}" in
     *[!0-9x]*|x*|*x|*x*x*) ;;
     *x*)
-      if [ "$WINMAC_FIDELITYFX_METALFX" != 0 ] && [ $((${WINMAC_OUTPUT%x*} * 9)) -ne $((${WINMAC_OUTPUT#*x} * 16)) ]; then
-        d WINMAC_UPSCALER metalfx
-      fi ;;
+      # Every size but the title's own modes (crates/winmac-loader/src/resolution.rs) goes through the ultrawide
+      # patches, 16:9 ones such as 1792x1008 too.
+      case "$WINMAC_OUTPUT" in
+        1280x720|1664x936|1920x1080|2560x1440|3840x2160) ;;
+        *) [ "$WINMAC_FIDELITYFX_METALFX" != 0 ] && d WINMAC_UPSCALER metalfx ;;
+      esac ;;
   esac
   # Let MetalFX compute per-frame exposure from the HDR scene so bright noon skies do not clip and daytime shade keeps
   # its contrast (safe now that ambient_keep and ambient_hold sanitize outlier radiance spikes). 0 restores fixed 1.0.
