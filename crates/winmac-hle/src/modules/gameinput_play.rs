@@ -337,6 +337,8 @@ impl Play {
                     "radio_wheel",
                 ],
             );
+            // local: Ctrl (crouch, the B button) turned the aircraft as the yaw key does, beside Shift (down).
+            claimed.extend([0xA2, 0xA3]);
         } else if driving && !tab {
             claim(
                 &mut claimed,
@@ -717,6 +719,12 @@ mod tests {
             (pad.right_trigger, pad.left_x, pad.left_y, pad.buttons),
             (1.0, -1.0, 1.0, 0)
         );
+    }
+
+    #[test]
+    fn in_the_pilots_seat_ctrl_does_not_turn_the_aircraft() {
+        assert_eq!(poll(&[0xA2], PILOT).0.buttons, 0);
+        assert_eq!(poll(&[0xA2], FOOT).0.buttons, B);
     }
 
     #[test]
