@@ -195,7 +195,8 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
 pub fn log_crash(text: &str) {
     let text = format!("{text}
 {}", report_end());
-    eprint!("{text}");
+    // Not eprint: it panics when stderr is gone.
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
     append_to_log(&text);
 }
 
