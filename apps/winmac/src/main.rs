@@ -33,6 +33,10 @@ mod tables;
 mod translate;
 mod handle_table;
 mod spin_fixes;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod path_table;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod title_code;
 mod title_fixes;
 #[cfg(windows)]
 mod weather;
