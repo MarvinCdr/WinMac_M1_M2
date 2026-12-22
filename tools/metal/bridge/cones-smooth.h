@@ -68,7 +68,7 @@ static id<MTLTexture> cones_between(id<MTLTexture> as)
     d.storageMode = MTLStorageModePrivate;
     id<MTLTexture> made = [device newTextureWithDescriptor:d];
     if (!made) return nil;
-    if (kept) defer_unresident(kept);
+    if (kept) unresident(kept);
     make_resident(made);
     kept = made;
     fprintf(stderr, "winmac_metal: cones smooth: %lux%lu, format %lu\n", (unsigned long)as.width, (unsigned long)as.height, (unsigned long)as.pixelFormat);

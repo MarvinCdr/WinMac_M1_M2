@@ -10,16 +10,16 @@ static BOOL fg_flow_failed;
 static void fg_flow_release(void)
 {
     for (int i = 0; i < 2; i++) {
-        if (fg_flow_pic[i]) defer_unresident(fg_flow_pic[i]);
+        if (fg_flow_pic[i]) unresident(fg_flow_pic[i]);
         fg_flow_pic[i] = nil;
         for (int k = 0; k < FG_FLOW_LEVELS; k++) {
-            if (fg_flow_vec[i][k]) defer_unresident(fg_flow_vec[i][k]);
+            if (fg_flow_vec[i][k]) unresident(fg_flow_vec[i][k]);
             fg_flow_vec[i][k] = fg_flow_level[i][k] = nil;
         }
     }
-    if (fg_flow_field) defer_unresident(fg_flow_field);
-    if (fg_flow_scene) defer_unresident(fg_flow_scene);
-    if (fg_flow_bins) defer_unresident(fg_flow_bins);
+    if (fg_flow_field) unresident(fg_flow_field);
+    if (fg_flow_scene) unresident(fg_flow_scene);
+    if (fg_flow_bins) unresident(fg_flow_bins);
     fg_flow_field = fg_flow_scene = fg_flow_bins = nil;
     fg_flow_w = fg_flow_h = 0;
 }
