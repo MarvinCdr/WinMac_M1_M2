@@ -575,7 +575,11 @@ impl Play {
                 // The hotwire's two gauges fill with the sticks pushed towards each other and held: the left one
                 // right, the right one left (`spin_flip` swaps them).
                 let x = if map.option("spin_flip") != 0.0 { -1.0 } else { 1.0 };
-                (out.left_x, out.left_y) = (x, 0.0);
+                // local: on foot the left stick stays the movement keys': pushed, it walked the player away from a
+                // break-in's door before the mouse moved (V shown, V failing, R working). The hotwire is in the seat.
+                if title.driving {
+                    (out.left_x, out.left_y) = (x, 0.0);
+                }
                 (out.right_x, out.right_y) = (-x, 0.0);
             }
             look.paused = true;
@@ -632,9 +636,9 @@ mod tests {
     #[test]
     fn v_with_the_mouse_moving_drags_the_right_stick_as_r_does() {
         let mut play = Play::default();
-        // Held still, V pushes the sticks together (the hotwire).
+        // Held still on foot, V pushes only the right stick: the player does not walk away from the door.
         let (pad, _) = play.apply(PadState::default(), b"V", FOOT, (0.0, 0.0), 0);
-        assert_eq!((pad.left_x, pad.right_x), (1.0, -1.0));
+        assert_eq!((pad.left_x, pad.right_x), (0.0, -1.0));
         // With the mouse moving, V is R's drag: the right stick follows, the left one is left alone.
         let (pad, look) = play.apply(PadState::default(), b"V", FOOT, (0.0, -1000.0), 8_000);
         let (r, _) = Play::default().apply(PadState::default(), b"R", FOOT, (0.0, -1000.0), 8_000);
@@ -647,6 +651,9 @@ mod tests {
         assert_eq!((still.right_x, still.right_y), (pad.right_x, pad.right_y));
         play.apply(PadState::default(), &[], FOOT, (0.0, 0.0), 32_000);
         let (pad, _) = play.apply(PadState::default(), b"V", FOOT, (0.0, 0.0), 40_000);
+        assert_eq!((pad.left_x, pad.right_x), (0.0, -1.0));
+        // In the seat (the hotwire) it pushes both, as before.
+        let (pad, _) = play.apply(PadState::default(), b"V", WHEEL, (0.0, 0.0), 48_000);
         assert_eq!((pad.left_x, pad.right_x), (1.0, -1.0));
     }
 
