@@ -821,6 +821,7 @@ pub fn run(
     unsafe { crate::spin_fixes::install(image.base()) };
     // The emptying of a path search's table, quicker (`WINMAC_PATH_TABLE=1`).
     // Two hot functions of the title replaced by quicker ones that do the same (`WINMAC_PATH_TABLE=1`,
+    // Hot functions of the title replaced by quicker ones that do the same (`WINMAC_PATH_TABLE=1`,
     // `WINMAC_MIXER_FILTER=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe {
