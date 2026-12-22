@@ -263,6 +263,12 @@ if [ "$WINE_IS_ARM64" = 1 ]; then
     fi
     export WINEPREFIX
     export LMISXH_AKMOCL_EFLAGS="${LMISXH_AKMOCL_EFLAGS:-0}"
+    # ViceHook patches WinMac's own code with x86 jumps (its texture hook on the storage factory's OpenFile): the
+    # ARM64EC winmac.exe faults on them (0xc000001d). Mods load on Rosetta 2 only; WINMAC_ARM64_MODS=1 tries anyway.
+    if [ -n "${WINMAC_MODS_DIR:-}" ] && [ "${WINMAC_ARM64_MODS:-0}" != 1 ]; then
+        echo "mods: off on native ARM64 Wine (they patch x86 code); they still load on Rosetta 2" >&2
+        unset WINMAC_MODS_DIR
+    fi
     export WINEMSYNC="${WINEMSYNC:-1}"
     export FEX_MULTIBLOCK="${FEX_MULTIBLOCK:-1}"
     export FEX_DISKCACHE="${FEX_DISKCACHE:-1}"
