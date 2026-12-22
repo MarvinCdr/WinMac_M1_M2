@@ -342,7 +342,7 @@ impl Play {
         } else if driving && !tab {
             claim(
                 &mut claimed,
-                &["handbrake", "horn", "radio_wheel", "headlights", "drive_gas", "drive_brake", "drive_left", "drive_right"],
+                &["handbrake", "horn", "nitro", "radio_wheel", "headlights", "drive_gas", "drive_brake", "drive_left", "drive_right"],
             );
             claimed.extend([0xA0, 0xA1, 0xA2, 0xA3]); // Shift / Ctrl lean
         }
@@ -493,6 +493,11 @@ impl Play {
                 if held(action) {
                     out.buttons |= bits;
                 }
+            }
+            // local: the title's nitro is the horn's button (L3) while accelerating; `nitro` sends it only then, so it
+            // never honks standing still.
+            if held("nitro") && out.right_trigger > 0.5 {
+                out.buttons |= LEFT_STICK;
             }
         }
 
@@ -719,6 +724,17 @@ mod tests {
             (pad.right_trigger, pad.left_x, pad.left_y, pad.buttons),
             (1.0, -1.0, 1.0, 0)
         );
+    }
+
+    #[test]
+    fn the_nitro_key_presses_l3_only_while_accelerating() {
+        let mut play = Play { bindings: Bindings::parse("nitro = Z\nradio_wheel = Q"), ..Default::default() };
+        let (pad, _) = play.apply(PadState::default(), b"Z", WHEEL, (0.0, 0.0), 0);
+        assert_eq!(pad.buttons, 0);
+        let (pad, _) = play.apply(PadState::default(), b"ZW", WHEEL, (0.0, 0.0), 1);
+        assert_eq!(pad.buttons, LEFT_STICK);
+        let (pad, _) = play.apply(PadState::default(), b"ZW", FOOT, (0.0, 0.0), 2);
+        assert_eq!(pad.buttons & LEFT_STICK, 0);
     }
 
     #[test]

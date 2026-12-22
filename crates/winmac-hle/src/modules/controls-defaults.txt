@@ -40,6 +40,7 @@ drive_left = none
 drive_right = none
 handbrake = SPACE
 horn = N
+nitro = none
 radio_wheel = Z, Q
 headlights = H
 soft_trigger = O
