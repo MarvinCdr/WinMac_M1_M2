@@ -49,6 +49,8 @@ let upscaler = Option("FIDELITYFX_METALFX", "Upscaler",
     "FSR 4 needs its optional component (System → FSR 4 upscaler → Install). Above 1920 × 1080 only FSR 4 Lite runs, and a component installed before 20 Dec 2026 must be installed again for it. Otherwise MetalFX temporal upscales. The full models cost more GPU time than Lite. The reduced-grid choices cost less and are lossy.")
 let display = [
     renderQuality,
+    Option("FRAME_RATE", "Frame-rate limit", "10|11|12|13|14|15|16|17|18|19|20|24|25|30|40|45|50|60|75|90|120",
+           "The most frames a second the game makes (its own is 30). A limit at or just under your real frame rate keeps frames evenly paced. The world keeps its speed at any limit. A choice in F10 wins over this one."),
     upscaler,
     Option("METALFX_FG", "Frame generation", "1:On|0:Off", "Requires macOS 26 and MetalFX temporal."),
     Option("METALFX_FG_CLEAN", "Motion clean-up"),
@@ -64,7 +66,7 @@ let display = [
     Option("SETTINGS_MENU", "In-game settings (F10)")
 ]
 func percentages(_ low: Int) -> String {
-    stride(from: low, through: 150, by: 10).map { "\(Double($0)/100):\($0)%" }.joined(separator: "|")
+    stride(from: low, through: 150, by: 5).map { "\(Double($0)/100):\($0)%" }.joined(separator: "|")
 }
 let world = [
     Option("METAL_INIT_PROBE_RAYS", "Reflection speckle fix", "1:On|0:Off",
