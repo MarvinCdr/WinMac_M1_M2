@@ -4,7 +4,7 @@
 //!
 //! - At the wheel: W / S are gas / brake, A / D steer, Space the handbrake, Shift / Ctrl lean, the left button RB,
 //!   G horn, Q radio, H headlights. F5 switches the on-foot keys back on and off.
-//! - In a plane or helicopter: the `flight_*` keys.
+//! - In a plane or helicopter: the `flight_*` keys; the radio key (Z / Q) is the radio there too.
 //! - 1 to 8, top row or keypad: opens the weapon wheel, points at that slot and lets go.
 //!   `WINMAC_WHEEL_SLOTS` gives the slots' angles in degrees clockwise from the top, for keys 1 to 8.
 //! - While Tab holds the wheel open the mouse points the stick, and it stays where you leave it.
@@ -334,6 +334,7 @@ impl Play {
                     "flight_roll_right",
                     "flight_fire",
                     "flight_gear",
+                    "radio_wheel",
                 ],
             );
         } else if driving && !tab {
@@ -448,6 +449,7 @@ impl Play {
                 ("flight_yaw_right", B),
                 ("flight_fire", RIGHT_SHOULDER),
                 ("flight_gear", LEFT_STICK),
+                ("radio_wheel", LEFT),
             ] {
                 if held(action) {
                     out.buttons |= bits;
@@ -708,6 +710,14 @@ mod tests {
             (pad.right_trigger, pad.left_x, pad.left_y, pad.buttons),
             (1.0, -1.0, 1.0, 0)
         );
+    }
+
+    #[test]
+    fn in_the_pilots_seat_the_radio_key_is_the_radio_and_not_cover() {
+        let (pad, _) = poll(b"Q", PILOT);
+        assert_eq!(pad.buttons, LEFT);
+        let (pad, _) = poll(b"Z", PILOT);
+        assert_eq!(pad.buttons, LEFT);
     }
 
     #[test]
