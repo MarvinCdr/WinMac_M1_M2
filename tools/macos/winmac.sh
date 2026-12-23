@@ -294,6 +294,18 @@ if [ -z "${WINMAC_DATA_DIR:-}" ] && [ "${WINMAC_SAVES_FOLDER:-1}" != 0 ] &&
         echo "Could not prepare the saves folder; this start uses the saves inside the Wine prefix." >&2
     fi
 fi
+# The title's anisotropic filtering lives only in its own settings.xml (no menu): WINMAC_ANISOTROPIC=0|2|4|8|16
+# (launcher: Graphics -> Anisotropic filtering) writes it there before the start. Local add-on.
+case "${WINMAC_ANISOTROPIC:-}" in
+    0|2|4|8|16)
+        if [ "${1:-}" = run ] && [ -n "${_saves:-}" ]; then
+            for _xml in "$_saves"/*/storage/settings/settings.xml; do
+                [ -f "$_xml" ] && grep -q '<anisotropicFiltering value=' "$_xml" || continue
+                sed -i '' -E "s|<anisotropicFiltering value=\"[0-9]+\" />|<anisotropicFiltering value=\"$WINMAC_ANISOTROPIC\" />|" "$_xml" &&
+                    echo "anisotropic filtering: ${WINMAC_ANISOTROPIC}x in $_xml" >&2
+            done
+        fi ;;
+esac
 export WINEDEBUG="${WINEDEBUG:--all}"
 export WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 # winmac.exe runs under Wine and expects a Windows path for WINMAC_CACHE_DIR,
