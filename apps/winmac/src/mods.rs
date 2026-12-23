@@ -25,11 +25,12 @@ enum ModEvent {
 }
 
 #[cfg(windows)]
-fn load_library(path: &Path) -> Result<(), u32> {
+fn load_library(path: &Path, title_base: usize) -> Result<(), u32> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
+        fn GetProcAddress(module: *mut std::ffi::c_void, name: *const u8) -> *mut std::ffi::c_void;
         fn GetLastError() -> u32;
     }
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
@@ -37,14 +38,33 @@ fn load_library(path: &Path) -> Result<(), u32> {
     let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
     if handle.is_null() {
         // SAFETY: plain query of this thread's last error.
-        Err(unsafe { GetLastError() })
-    } else {
-        Ok(())
+        return Err(unsafe { GetLastError() });
     }
+    // BBC-style mods (VISF): their LARP/VODKA loader calls `bbc_mod_init(title base, TLS index)`
+    // right before the title's first instruction; here that moment is now.
+    // SAFETY: a loaded module and a NUL-terminated export name.
+    let init = unsafe { GetProcAddress(handle, c"bbc_mod_init".as_ptr().cast()) };
+    if !init.is_null() {
+        if let Some(dir) = path.parent() {
+            // Their settings live beside the DLL, not beside winmac.exe.
+            for (var, file) in [("BBC_MODS_INI", "mods.ini"), ("BBC_INTIMACY_KEYS_INI", "intimacy-keys.ini")] {
+                if std::env::var_os(var).is_none() {
+                    // SAFETY: no title thread runs yet.
+                    unsafe { std::env::set_var(var, dir.join(file)) };
+                }
+            }
+        }
+        let tls = winmac_loader::title_tls_index().unwrap_or(u32::MAX);
+        // SAFETY: the export's documented signature; called once, before the title runs.
+        let init: extern "C" fn(usize, u32) = unsafe { std::mem::transmute(init) };
+        init(title_base, tls);
+        println!("mod            bbc_mod_init called for {}", path.display());
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]
-fn load_library(_path: &Path) -> Result<(), u32> {
+fn load_library(_path: &Path, _title_base: usize) -> Result<(), u32> {
     Err(0)
 }
 
@@ -118,7 +138,7 @@ fn mod_dirs() -> Vec<PathBuf> {
 }
 
 /// Loads `.dll` and `.asi` plugins when `WINMAC_MODS=1` or `WINMAC_MODS_DIR` is set.
-pub fn load_mods() {
+pub fn load_mods(title_base: usize) {
     let dirs = mod_dirs();
     if dirs.is_empty() {
         return;
@@ -137,7 +157,7 @@ pub fn load_mods() {
             Some(files)
         })
         .collect();
-    load_folders(folders, load_library, |ev| match ev {
+    load_folders(folders, |p| load_library(p, title_base), |ev| match ev {
         ModEvent::Loaded(path) => {
             println!("mod            loaded {}", path.display());
             tracing::info!(path = %path.display(), "mods: loaded");
