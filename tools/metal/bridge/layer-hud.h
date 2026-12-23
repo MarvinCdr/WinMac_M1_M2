@@ -423,10 +423,8 @@ static NSString *const PRESENT_SOURCE = @
     "fragment float4 panel_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
     "    uint2 size = uint2(plane.get_width(), plane.get_height());\n"
     "    uint2 at = min(uint2(v.uv), size - 1);\n"
-    "    float4 t = plane.read(at);
-"
-    "    return float4(out_colour(t.rgb), t.a);
-"
+    "    float4 t = plane.read(at);\n"
+    "    return float4(out_colour(t.rgb), t.a);\n"
     "}\n";
 
 // What the environment asks for; the settings menu changes `fps_overlay_on` while the title runs (entry 18).
