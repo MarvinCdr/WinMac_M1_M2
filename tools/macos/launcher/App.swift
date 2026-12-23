@@ -174,6 +174,10 @@ struct Launcher: View {
                             options(screenEffects)
                             Text("Off leaves an effect out of the shaders that make it. A change takes effect on the next start, which translates those few shaders again.")
                                 .foregroundStyle(.secondary)
+                            heading("Advanced graphics")
+                            options(advancedGraphics)
+                            Text("Settings of the game's own file that its menus do not show. Default leaves each as it is; a choice is written before the next start.")
+                                .foregroundStyle(.secondary)
                         case .controls:
                             Controls(settings: s.settings)
                             options(inputOptions.filter { opt in s.settings.active.contains { $0.id == opt.id } })

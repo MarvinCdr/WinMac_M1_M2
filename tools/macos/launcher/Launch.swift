@@ -49,8 +49,6 @@ let upscaler = Option("FIDELITYFX_METALFX", "Upscaler",
     "FSR 4 needs its optional component (System → FSR 4 upscaler → Install). Above 1920 × 1080 only FSR 4 Lite runs, and a component installed before 20 Dec 2026 must be installed again for it. Otherwise MetalFX temporal upscales. The full models cost more GPU time than Lite. The reduced-grid choices cost less and are lossy.")
 let display = [
     renderQuality,
-    Option("ANISOTROPIC", "Anisotropic filtering", "0:Off|2:2x|4:4x|8:8x|16:16x",
-           "Keeps ground, roads and walls sharp at a slant and far away. Costs little GPU time. Default keeps the game's own setting."),
     Option("FRAME_RATE", "Frame-rate limit", "10|11|12|13|14|15|16|17|18|19|20|24|25|30|40|45|50|60|75|90|120",
            "The most frames a second the game makes (its own is 30). A limit at or just under your real frame rate keeps frames evenly paced. The world keeps its speed at any limit. A choice in F10 wins over this one."),
     upscaler,
@@ -119,7 +117,28 @@ let memoryOptions = [
 ]
 let compute = [Option("COMPUTE_PACK", "Compute helpers of your shader folder"), Option("BVH_BRANCH", "Traversal mode", "2:Previous|3:Standard|4:Experimental")]
 let hybrid = [Option("RAYS_PLUS", "Load all replacements")]
-private let commonOptions = quick + display + world + screenEffects + inputOptions + memoryOptions
+// Local add-on: the title's own settings.xml has these, without a menu in the title. winmac.sh writes a choice
+// (WINMAC_GXML_<name>) into it before the start; Default leaves the file as it is. "(game)" marks the title's own value.
+let advancedGraphics = [
+    Option("GXML_anisotropicFiltering", "Anisotropic filtering", "0:Off (game)|2:2x|4:4x|8:8x|16:16x",
+           "Keeps ground, roads and walls sharp at a slant and far away. Costs little GPU time."),
+    Option("GXML_sharpenIntensity", "Game sharpening", "0.000000:Off|0.250000:25%|0.500000:50%|0.750000:75%|1.000000:100% (game)",
+           "The game's own sharpening pass. Not tested with FSR 4 here."),
+    Option("GXML_grassLod", "Grass detail", "0.400000:40%|0.600000:60%|0.800000:80% (game)|1.000000:100%",
+           "How far grass keeps its detail. Lower runs faster."),
+    Option("GXML_smallCullThreshold", "Small far objects", "1.000000:Normal (game)|2.000000:Hide sooner|3.000000:Hide much sooner",
+           "Leaves out small objects far away sooner. Faster, rarely noticed."),
+    Option("GXML_shadowParticleShadows", "Smoke and dust shadows", "true:On (game)|false:Off"),
+    Option("GXML_shadowLongShadows", "Long shadows", "false:Off (game)|true:On", "Longer sun shadows at dawn and dusk. Costs GPU time."),
+    Option("GXML_shadowAlphaTintedShadows", "Tinted shadows", "false:Off (game)|true:On", "Coloured shadows through glass and foliage. Costs GPU time."),
+    Option("GXML_ssroSampleCount", "Corner shading samples", "1:1 (faster)|2:2 (game)", "Ambient occlusion: soft shading in corners and under objects."),
+    Option("GXML_waterReflectionRes", "Water reflection detail", "256x128:Low|512x256:Normal (game)"),
+    Option("GXML_waterReflectionSSR", "Water screen reflections", "true:On (game)|false:Off", "Reflections of what is on screen in water. Costs GPU time."),
+    Option("GXML_treeTessellationEnabled", "Tree tessellation", "false:Off (game)|true:On", "Smoother tree trunks up close. Costs GPU time."),
+    Option("GXML_volumetricsRaymarchResolutionUnclamped", "Fine volumetric fog", "false:Off (game)|true:On", "Finer fog and light shafts. Costs GPU time."),
+    Option("GXML_rtDynamicShadows", "Ray-traced dynamic shadows", "true:On (game)|false:Off", "Only matters with hardware rays."),
+]
+private let commonOptions = quick + display + world + screenEffects + advancedGraphics + inputOptions + memoryOptions
 let allOptions = commonOptions + compute + hybrid
 
 // Keep the controller page independent of Wine's input and rumble settings.

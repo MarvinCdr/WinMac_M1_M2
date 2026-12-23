@@ -294,18 +294,27 @@ if [ -z "${WINMAC_DATA_DIR:-}" ] && [ "${WINMAC_SAVES_FOLDER:-1}" != 0 ] &&
         echo "Could not prepare the saves folder; this start uses the saves inside the Wine prefix." >&2
     fi
 fi
-# The title's anisotropic filtering lives only in its own settings.xml (no menu): WINMAC_ANISOTROPIC=0|2|4|8|16
-# (launcher: Graphics -> Anisotropic filtering) writes it there before the start. Local add-on.
-case "${WINMAC_ANISOTROPIC:-}" in
-    0|2|4|8|16)
-        if [ "${1:-}" = run ] && [ -n "${_saves:-}" ]; then
-            for _xml in "$_saves"/*/storage/settings/settings.xml; do
-                [ -f "$_xml" ] && grep -q '<anisotropicFiltering value=' "$_xml" || continue
-                sed -i '' -E "s|<anisotropicFiltering value=\"[0-9]+\" />|<anisotropicFiltering value=\"$WINMAC_ANISOTROPIC\" />|" "$_xml" &&
-                    echo "anisotropic filtering: ${WINMAC_ANISOTROPIC}x in $_xml" >&2
-            done
-        fi ;;
-esac
+# Advanced graphics (launcher: Graphics -> Advanced graphics): WINMAC_GXML_<name>=<value> sets <name value="..." />
+# in the title's own settings.xml before the start; these settings have no menu in the title. waterReflectionRes=WxH
+# sets both sides. Unset leaves the file as it is. Names and values are checked to plain letters, digits and dots.
+# Local add-on.
+_gxml_set() { # file name value
+    sed -i '' -E "s|<$2 value=\"[^\"]*\" />|<$2 value=\"$3\" />|" "$1"
+}
+if [ "${1:-}" = run ] && [ -n "${_saves:-}" ]; then
+    for _kv in $(env | grep -E '^WINMAC_GXML_[A-Za-z0-9_]+=[0-9a-z.]+$' || true); do
+        _k=${_kv%%=*}; _k=${_k#WINMAC_GXML_}; _v=${_kv#*=}
+        for _xml in "$_saves"/*/storage/settings/settings.xml; do
+            [ -f "$_xml" ] || continue
+            case $_k in
+                waterReflectionRes)
+                    case $_v in [0-9]*x[0-9]*) ;; *) continue ;; esac
+                    _gxml_set "$_xml" waterReflectionResX "${_v%x*}" && _gxml_set "$_xml" waterReflectionResY "${_v#*x}" ;;
+                *) _gxml_set "$_xml" "$_k" "$_v" ;;
+            esac && echo "advanced graphics: $_k=$_v" >&2
+        done
+    done
+fi
 export WINEDEBUG="${WINEDEBUG:--all}"
 export WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 # winmac.exe runs under Wine and expects a Windows path for WINMAC_CACHE_DIR,
