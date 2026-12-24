@@ -800,6 +800,8 @@ fn work(scheduler: &'static Scheduler, burst: bool) {
         THREAD_PRIORITY_NORMAL
     };
     let base = winmac_gpu::thread_order::given(base);
+    // `WINMAC_THREAD_PRIORITY=record_feed...`: the primary workers level with the lifted recording threads.
+    let base = if !burst && super::priority::feeds() { super::priority::ABOVE_NORMAL } else { base };
     let mut current = base;
     let _ = set_worker_priority(base, burst);
     let mut input = Vec::new();
@@ -1472,6 +1474,8 @@ impl Status {
 }
 
 extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
+    // `WINMAC_THREAD_PRIORITY=record_feed...`: the title's thread that orders reads, lifted from idle.
+    super::priority::ordering();
     // SAFETY: the title passes its request (null tolerated).
     let Some(&request) = (unsafe { request.as_ref() }) else {
         return;

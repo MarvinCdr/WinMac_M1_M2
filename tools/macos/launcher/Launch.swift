@@ -145,6 +145,8 @@ let advancedGraphics = [
 let zverdvdOptions = [
     Option("SUBRENDER_WORKERS", "Render workers", "6|4|8",
            "Threads that record the game's draw lists. WinMac's default is 8; ZverDVD uses the Mac's performance cores (6 on an M2 Pro), so no recording waits on an efficiency core.", def: "8"),
+    Option("THREAD_PRIORITY", "Recording threads first", "record_high:Highest (ZverDVD)|record_all_pool:Above normal (fewer cores)",
+           "The game's draw-list threads run above WinMac's own streaming and helper threads. ZverDVD: frame 59.0 → 53.2 ms, 21 → 23 fps at 720p. Above normal suits a Mac with fewer performance cores (on the motorway the world may load later with Highest). Off when Thread order is on.", def: "Off"),
     Option("RCP_FAST", "Fast reciprocals", "1:On|0:Off",
            "Compute and pixel shaders use the GPU's own reciprocal (positions stay exact). ZverDVD: GPU −1.0 to −1.5 ms, no visible change. Translates shaders again once.", def: "Off"),
     Option("METAL_COPIES_IN_COMPUTE", "Copies in compute", "1:On|0:Off",

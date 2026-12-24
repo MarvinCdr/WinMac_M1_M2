@@ -36,7 +36,7 @@ const BELOW_NORMAL: i32 = -1;
 const LOWEST: i32 = -2;
 
 /// Whether `WINMAC_THREAD_ORDER` is on.
-fn on() -> bool {
+pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = crate::switch::on("WINMAC_THREAD_ORDER");

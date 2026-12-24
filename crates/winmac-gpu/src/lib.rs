@@ -299,6 +299,51 @@ mod tdr;
 // Which of the title's threads macOS runs first (`WINMAC_THREAD_ORDER`); its rules are plain std, so their tests run
 // everywhere.
 pub mod thread_order;
+
+/// What [`on_title_recording`] was given.
+static TITLE_RECORDING: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// `told` is called on a thread of the title's when it first starts a command list's recording: for
+/// `winmac_hle`'s `WINMAC_THREAD_PRIORITY` (from ZverDVD's `VICTORY_THREAD_PRIORITY`, GPL-3.0). Given once;
+/// nothing is looked at until it is.
+pub fn on_title_recording(told: fn()) {
+    let _ = TITLE_RECORDING.set(told);
+}
+
+/// The calling thread starts a command list's recording ([`on_title_recording`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn title_recording() {
+    let Some(told) = TITLE_RECORDING.get() else { return };
+    thread_local! {
+        static TOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !TOLD.with(|t| t.replace(true)) {
+        told();
+    }
+}
+
+/// What [`on_title_present`] was given.
+static TITLE_PRESENT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// `told` is called on the title's thread at every present (`WINMAC_THREAD_PRIORITY`'s frame thread). Given once.
+pub fn on_title_present(told: fn()) {
+    let _ = TITLE_PRESENT.set(told);
+}
+
+/// The calling thread presents ([`on_title_present`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn title_present() {
+    if let Some(told) = TITLE_PRESENT.get() {
+        told();
+    }
+}
+
+/// Runs `each` once on every thread of rayon's global pool (the heap sync's slots and the textures' detiling run
+/// there) and waits for them (`WINMAC_THREAD_PRIORITY=..._pool`).
+#[cfg(windows)]
+pub fn pool_threads(each: impl Fn() + Sync) {
+    rayon::broadcast(|_| each());
+}
 mod wait_probe;
 mod whole_changed;
 mod hot_pages;

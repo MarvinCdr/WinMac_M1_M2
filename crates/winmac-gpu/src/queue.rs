@@ -864,6 +864,8 @@ extern "system" fn present(
 ) -> HRESULT {
     #[cfg(windows)]
     let _inside = crate::flights::threads::Inside::enter();
+    // `WINMAC_THREAD_PRIORITY=record_frame...`: the frame's thread; nothing without the switch.
+    crate::title_present();
     // What may run before the frame is shown does.
     // shortcut: PresentX does not wait behind work the queue still holds (it
     // shows the frame as far as it ran); the frame line names such work.

@@ -385,16 +385,26 @@ pub extern "system" fn SuspendThread(thread: *mut c_void) -> u32 {
 
 /// As asked; with `WINMAC_THREAD_ORDER=1` the title's threads are ranked by who waits on whom instead
 /// ([`winmac_gpu::thread_order`]).
+/// With `WINMAC_THREAD_PRIORITY=record...`, the title's ask is what the thread gets, and a lift of ours ends.
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    if super::priority::on() {
+        return super::priority::set(thread, priority, |t, p| host::set_thread_priority(t, p));
+    }
     host::set_thread_priority(thread, winmac_gpu::thread_order::given(priority))
 }
 
 /// The thread's priority; with `WINMAC_THREAD_ORDER=1`, one that gives the thread the rank it has when it is put back.
+/// With `WINMAC_THREAD_PRIORITY=record...`, a thread lifted by it reads back what the title asked.
 pub extern "system" fn GetThreadPriority(thread: *mut c_void) -> i32 {
+    if super::priority::on() {
+        return super::priority::get(thread, host::thread_priority(thread));
+    }
     winmac_gpu::thread_order::asked(host::thread_priority(thread))
 }
 
 pub(crate) fn module() -> HleModule {
+    // `WINMAC_THREAD_PRIORITY`: read before the title's first recording, so its threads are told of.
+    let _ = super::priority::on();
     HleModule {
         name: "kernel",
         dlls: &[

@@ -2407,6 +2407,8 @@ extern "system" fn reset(this: This, _allocator: This, pipeline: This) -> crate:
     let list = unsafe { &*this.cast::<List>() };
     let old = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
     list.metal.clear_published();
+    // `WINMAC_THREAD_PRIORITY=record...`: the thread starts a recording; nothing without the switch.
+    crate::title_recording();
     with_state(this, |r| {
         let arg_buf = std::mem::take(&mut r.arg_buf);
         let stage_args = std::mem::take(&mut r.stage_args);

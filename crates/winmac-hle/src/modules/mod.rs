@@ -24,6 +24,7 @@ pub mod fidelityfx;
 pub mod files;
 pub mod gameinput;
 pub mod kernel;
+pub(crate) mod priority;
 #[cfg(windows)]
 pub mod lifecycle;
 #[cfg(windows)]
