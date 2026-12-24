@@ -1147,6 +1147,12 @@ pub struct Options {
     /// denormal flushes or `-0`/`+0` sign ordering (`WINMAC_FAST_MINMAX=1`).
     /// Off by default; the shader cache keys on it. Mac.
     pub fast_minmax: bool,
+    /// `WINMAC_MINMAX_ZERO_SIGN=1` (mac; from ZverDVD's `VICTORY_MED3_NAN`, its signed-zero half, which came from
+    /// macbox-gdk #171, GPL-3.0), with [`Options::fast_minmax`]: the host's minimum, maximum or median gives
+    /// either zero of +0 and -0 where the console orders -0 below +0, and a reciprocal (or `v_rsq`, `v_sqrt`,
+    /// `v_log`) of the wrong zero is the other infinity: those readers take the exact form, made from the same
+    /// operands. (The NaN half of `VICTORY_MED3_NAN` is in `fast_minmax` already.) The shader cache keys on it.
+    pub minmax_zero_sign: bool,
     /// Lower `v_mul_legacy_f32`, `v_mad_legacy_f32`, and `v_mac_legacy_f32`
     /// directly to plain `fmul`/`FMad` without the D3D9 zero-exponent guard
     /// (`WINMAC_FAST_LEGACY_MUL=1`). Off by default; the shader cache keys on it. Mac.
@@ -1926,6 +1932,7 @@ fn emit_form_with(
             exec_half_ballot: options.halves_exec_ballot,
             fast_flush: options.fast_flush,
             fast_minmax: options.fast_minmax,
+            minmax_zero_sign: options.minmax_zero_sign && options.fast_minmax,
             fast_legacy_mul: options.fast_legacy_mul,
             dxil_fast_math: options.dxil_fast_math,
             agx_fast_valu: options.agx_fast_valu,

@@ -106,6 +106,9 @@ pub(super) struct Known {
     pub lower_exp: Map<V, i16>,
     /// Values guaranteed not `NaN`, not `+Inf`, and `< +2^(Eu + 1)`.
     pub upper_exp: Map<V, i16>,
+    /// [`Mac::minmax_zero_sign`]: results of the host's minimum (0), maximum (1) or median (2), with their
+    /// operands, for [`Lower::zero_sign_exact`].
+    pub host_minmax: Map<V, (u8, [V; 3])>,
 }
 
 impl Lower<'_> {
@@ -905,12 +908,37 @@ impl Lower<'_> {
         let t = self.binary(36, hi, third);
         let median = self.binary(35, lo, t);
         if self.x.mac.agx_fast_valu && self.is_finite(a) && self.is_finite(b) && self.is_finite(third) {
+            if self.x.mac.minmax_zero_sign {
+                self.known.host_minmax.insert(median, (2, [a, b, third]));
+            }
             return median;
         }
         let least = self.binary(36, lo, third);
-        match self.med3_nan_pred(a, b, third) {
+        let r = match self.med3_nan_pred(a, b, third) {
             Some(nan) => self.s.m.select(self.cur, nan, least, median),
             None => median,
+        };
+        if self.x.mac.minmax_zero_sign {
+            self.known.host_minmax.insert(r, (2, [a, b, third]));
+        }
+        r
+    }
+
+    /// [`Mac::minmax_zero_sign`]: `a` as a reader of a zero's sign must have it. A result of the host's minimum,
+    /// maximum or median is made again the exact way, here, of its operands (which dominate it, as it dominates
+    /// the reader); any other value is `a`.
+    pub(super) fn zero_sign_exact(&mut self, a: V) -> V {
+        match self.known.host_minmax.get(&a).copied() {
+            // (Operands that are such results themselves, as a `v_max3_f32`'s first step, too.)
+            Some((2, [x, y, z])) => {
+                let (x, y, z) = (self.zero_sign_exact(x), self.zero_sign_exact(y), self.zero_sign_exact(z));
+                self.med3_impl(x, y, z)
+            }
+            Some((k, [x, y, _])) => {
+                let (x, y) = (self.zero_sign_exact(x), self.zero_sign_exact(y));
+                self.max_min_exact(k == 1, x, y)
+            }
+            None => a,
         }
     }
 

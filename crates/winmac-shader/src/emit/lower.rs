@@ -3094,8 +3094,17 @@ impl<'a> Lower<'a> {
     /// select DXIL specifies gives either zero.
     fn max_min(&mut self, max: bool, a: V, b: V) -> V {
         if self.x.mac.fast_minmax {
-            return self.binary(if max { 35 } else { 36 }, a, b);
+            let r = self.binary(if max { 35 } else { 36 }, a, b);
+            if self.x.mac.minmax_zero_sign {
+                self.known.host_minmax.insert(r, (u8::from(max), [a, b, b]));
+            }
+            return r;
         }
+        self.max_min_exact(max, a, b)
+    }
+
+    /// [`Self::max_min`] the console's way, whatever `fast_minmax` says.
+    fn max_min_exact(&mut self, max: bool, a: V, b: V) -> V {
         let r = match self.max_min_known(max, a, b) {
             Some(r) => r,
             None if self.daz(&[a, b]) => {
@@ -7373,6 +7382,8 @@ impl<'a> Lower<'a> {
                 // shortcut: the hardware reciprocal is approximate (1 ULP); this divides.
                 // Mac (`Mac::rcp_fast`): or leaves the host its own reciprocal.
                 let a = f(self, 0)?;
+                // Mac (`Mac::minmax_zero_sign`): a zero's sign is read here.
+                let a = if self.x.mac.minmax_zero_sign { self.zero_sign_exact(a) } else { a };
                 let one = self.s.m.f32(1.0f32.to_bits());
                 let div = if self.x.mac.rcp_fast { Bin::DivArcp } else { Bin::SDiv };
                 let r = self.s.m.bin(c, div, one, a);
@@ -7382,6 +7393,12 @@ impl<'a> Lower<'a> {
             | "v_trunc_f32" | "v_floor_f32" | "v_ceil_f32" | "v_rndne_f32" | "v_sin_f32"
             | "v_cos_f32" => {
                 let a = f(self, 0)?;
+                // Mac (`Mac::minmax_zero_sign`): a zero's sign is read by these three.
+                let a = if self.x.mac.minmax_zero_sign && matches!(name, "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32") {
+                    self.zero_sign_exact(a)
+                } else {
+                    a
+                };
                 let op = match name {
                     "v_rsq_f32" => 25,
                     "v_sqrt_f32" => 24,

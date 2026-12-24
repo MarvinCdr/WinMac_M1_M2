@@ -299,6 +299,9 @@ pub(crate) struct Mac {
     /// bitcast denormal flushes or signed-zero ordering
     /// (`emit::Options::fast_minmax`, `WINMAC_FAST_MINMAX=1`).
     pub fast_minmax: bool,
+    /// With `fast_minmax`: a minimum, maximum or median a reader of a zero's sign takes (`v_rcp`, `v_rsq`,
+    /// `v_sqrt`, `v_log`) is made the exact way there (`emit::Options::minmax_zero_sign`).
+    pub minmax_zero_sign: bool,
     /// Lower `v_mul_legacy_f32`, `v_mad_legacy_f32`, and `v_mac_legacy_f32`
     /// directly to plain `fmul`/`FMad` without the D3D9 `0 * Inf/NaN = 0`
     /// exponent-bit guard (`emit::Options::fast_legacy_mul`, `WINMAC_FAST_LEGACY_MUL=1`).

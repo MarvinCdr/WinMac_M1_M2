@@ -476,6 +476,21 @@ pub(crate) fn rect_vertex() -> bool {
     })
 }
 
+/// mac: `WINMAC_MINMAX_ZERO_SIGN=1` (off by default; the signed-zero half of ZverDVD's `VICTORY_MED3_NAN`, from
+/// macbox-gdk #171, GPL-3.0): with `WINMAC_FAST_MINMAX=1`, a reciprocal, `v_rsq`, `v_sqrt` or `v_log` of a
+/// minimum, maximum or median takes its exact form, so a zero of the wrong sign is not the other infinity (a lone
+/// black or white speck). `winmac_shader::emit::Options::minmax_zero_sign`; translations change.
+pub(crate) fn minmax_zero_sign() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_MINMAX_ZERO_SIGN").ok().as_deref(), false);
+        if on {
+            tracing::info!(fast_minmax = fast_minmax(), "WINMAC_MINMAX_ZERO_SIGN=1: readers of a zero's sign take the exact minimum, maximum or median (only with WINMAC_FAST_MINMAX=1)");
+        }
+        on
+    })
+}
+
 /// The programs `WINMAC_NOFENCE=1` takes: the volumetric light's 32 gathers. Compiled both ways on an M1 Max
 /// (ZverDVD, 17 December) every one spills less, 9744 bytes in all to 4896. One a line.
 const LIGHT_VOLUME: &str = include_str!("metal/light_volume.txt");

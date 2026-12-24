@@ -684,6 +684,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And the exact zero sign for its readers under fast min/max (`WINMAC_MINMAX_ZERO_SIGN`); off, nothing.
+    let key = if options.minmax_zero_sign && options.fast_minmax {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"minmax zero sign 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And a compute program's first reads of the textures it writes through read-only views (`WINMAC_NOFENCE`);
     // off, nothing.
     let key = if options.own_reads {
@@ -932,6 +941,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         // (`crate::pipeline::Shader::translate_rectangles`).
         rect_vertices: false,
         own_reads: crate::mac_switches::nofence(),
+        minmax_zero_sign: crate::mac_switches::minmax_zero_sign(),
         halves_order: false,
         shader_clean: crate::mac_switches::shader_clean(),
         fast_math: crate::mac_switches::fast_math(),
@@ -1694,6 +1704,9 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { mesh_pull: true, ..off }));
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { rect_vertices: true, ..off }));
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { own_reads: true, ..off }));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { minmax_zero_sign: true, fast_minmax: false, ..off }));
+        let fast = winmac_shader::emit::Options { fast_minmax: true, ..off };
+        assert_ne!(translation_build(fast), translation_build(winmac_shader::emit::Options { minmax_zero_sign: true, ..fast }));
         let fast = winmac_shader::emit::Options { fast_math: true, fast_flush: true, ..off };
         assert_ne!(translation_build(fast), translation_build(winmac_shader::emit::Options { fast_minmax: true, ..fast }));
     }

@@ -151,6 +151,8 @@ let zverdvdOptions = [
            "Views with nothing behind them point at a small block of zeros instead of address 0. Only matters with bounds checks off (Bounds: graphics only): a stray read then finds zeros instead of faulting the GPU. No speed change by itself.", def: "Off"),
     Option("RCP_FAST", "Fast reciprocals", "1:On|0:Off",
            "Compute and pixel shaders use the GPU's own reciprocal (positions stay exact). ZverDVD: GPU −1.0 to −1.5 ms, no visible change. Translates shaders again once.", def: "Off"),
+    Option("MINMAX_ZERO_SIGN", "Exact zero sign after fast min/max", "1:On|0:Off",
+           "With fast min/max (on by default here), a reciprocal or square root of a min/max result gets the exact sign of zero, so no lone black or white specks from a wrong infinity. From ZverDVD's MED3_NAN fix. Costs a few GPU instructions; translates shaders again once.", def: "Off"),
     Option("NOFENCE", "Volumetric light without fences", "1:On|0:Off",
            "The 32 volumetric-light programs read the textures they write through read-only views, so the GPU waits less inside them. Same picture. ZverDVD: −0.75 ms in those programs. Translates them again once.", def: "Off"),
     Option("METAL_CLAMP_NO_SPLIT", "Indirect work without encoder splits", "1:On|0:Off",

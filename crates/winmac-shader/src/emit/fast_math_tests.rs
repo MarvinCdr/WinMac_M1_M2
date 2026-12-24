@@ -463,6 +463,24 @@ fn fast_minmax_drops_bitcast_flushes_and_signed_zero_fixups() {
     }
 }
 
+/// `Mac::minmax_zero_sign` (`WINMAC_MINMAX_ZERO_SIGN`): a reciprocal of a fast maximum takes the exact one (more
+/// instructions); a maximum nobody reads for its zero's sign is as without it.
+#[test]
+fn minmax_zero_sign_makes_only_a_sign_reader_exact() {
+    // v_rcp_f32 v0, v5 (VOP1 0x2A).
+    let rcp_v0_v5 = 0x7E00_0000 | 0x2A << 9 | vg(5);
+    let code: Vec<u8> = [rcp_v0_v5, S_ENDPGM].iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert_eq!(gfx10::decode(&code).unwrap()[0].text(true), "v_rcp_f32 v0, v5");
+    let fast = Mac { fast_minmax: true, ..Mac::default() };
+    let signed = Mac { minmax_zero_sign: true, ..fast };
+    let read = [vop2(V_MAX_F32, 5, vg(2), 1), rcp_v0_v5];
+    let (off, on) = (lowered(&read, fast), lowered(&read, signed));
+    assert!(on.shape.instructions > off.shape.instructions, "the reciprocal's operand made exact: {} -> {}", off.shape.instructions, on.shape.instructions);
+    for body in [vec![vop2(V_MAX_F32, 0, vg(2), 1)], V_MED3_V1_V2_V3.to_vec()] {
+        assert_eq!(lowered(&body, fast).shape.instructions, lowered(&body, signed).shape.instructions, "no sign reader: unchanged");
+    }
+}
+
 #[test]
 fn f16_lean_and_native_f16_reduce_instruction_count() {
     // v_fma_f16 v0, v1, v2, v3 (VOP3 0x34B)
