@@ -140,6 +140,8 @@ let advancedGraphics = [
 ]
 // Local add-on: speed-ups ported from ZverDVD (Animacustoms/ZverDVD_M1_Max, GPL-3.0), all off unless turned on here.
 let zverdvdOptions = [
+    Option("SUBRENDER_WORKERS", "Render workers", "6|4|8",
+           "Threads that record the game's draw lists. WinMac's default is 8; ZverDVD uses the Mac's performance cores (6 on an M2 Pro), so no recording waits on an efficiency core."),
     Option("RCP_FAST", "Fast reciprocals", "1:On|0:Off",
            "Compute and pixel shaders use the GPU's own reciprocal (positions stay exact). ZverDVD: GPU −1.0 to −1.5 ms, no visible change. Translates shaders again once."),
     Option("METAL_COPIES_IN_COMPUTE", "Copies in compute", "1:On|0:Off",
