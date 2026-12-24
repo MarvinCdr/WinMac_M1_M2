@@ -1113,8 +1113,8 @@ pub(crate) fn no_memory(unordered: bool) -> Option<u64> {
 /// `WINMAC_METAL_NULL_GUARD=1` (off by default; from ZverDVD's `VICTORY_METAL_NULL_GUARD`, GPL-3.0): view
 /// entries that name no memory (null views, unwritten and forgotten slots, buffers no wrap holds, the page table's
 /// null pair) carry the GPU address of [`no_memory`] instead of 0. Their length stays 0, so with bounds checks they
-/// read 0 and drop writes as before; for programs built without them (`WINMAC_METAL_BOUNDS=graphics`,
-/// `WINMAC_METAL_NOBOUNDS_PS`) a read there finds zeros, not address 0 (a GPU fault).
+/// read 0 and drop writes as before; for programs built without them (`WINMAC_METAL_BOUNDS=0`, `graphics`
+/// or `nobounds_compute`) a read there finds zeros, not address 0 (a GPU fault).
 pub(crate) fn null_guard() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
