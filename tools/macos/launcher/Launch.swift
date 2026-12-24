@@ -151,6 +151,8 @@ let zverdvdOptions = [
            "Views with nothing behind them point at a small block of zeros instead of address 0. Only matters with bounds checks off (Bounds: graphics only): a stray read then finds zeros instead of faulting the GPU. No speed change by itself.", def: "Off"),
     Option("RCP_FAST", "Fast reciprocals", "1:On|0:Off",
            "Compute and pixel shaders use the GPU's own reciprocal (positions stay exact). ZverDVD: GPU −1.0 to −1.5 ms, no visible change. Translates shaders again once.", def: "Off"),
+    Option("NOFENCE", "Volumetric light without fences", "1:On|0:Off",
+           "The 32 volumetric-light programs read the textures they write through read-only views, so the GPU waits less inside them. Same picture. ZverDVD: −0.75 ms in those programs. Translates them again once.", def: "Off"),
     Option("METAL_COPIES_IN_COMPUTE", "Copies in compute", "1:On|0:Off",
            "Small buffer copies next to compute work run inside it, with no blit encoder between. ZverDVD: −0.46 ms of encoder gaps.", def: "Off"),
     Option("METAL_TILE16", "Small tiles for small passes", "1:Up to 65,536 pixels|32768:Up to 32,768 pixels|16384:Up to 16,384 pixels",

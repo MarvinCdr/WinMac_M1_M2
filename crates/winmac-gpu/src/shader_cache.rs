@@ -684,6 +684,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And a compute program's first reads of the textures it writes through read-only views (`WINMAC_NOFENCE`);
+    // off, nothing.
+    let key = if options.own_reads {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"own reads 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And first-lane reads of values the same in every lane taken as the lane's own
     // (`WINMAC_UNIFORM_FIRST=1`); off, nothing.
     let key = if options.uniform_first {
@@ -921,6 +931,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         // Only for a vertex program's second translation, which asks for it
         // (`crate::pipeline::Shader::translate_rectangles`).
         rect_vertices: false,
+        own_reads: crate::mac_switches::nofence(),
         halves_order: false,
         shader_clean: crate::mac_switches::shader_clean(),
         fast_math: crate::mac_switches::fast_math(),
@@ -1022,6 +1033,8 @@ pub(crate) fn host_shader_with(
     }
     // Reciprocals left exact where the host's own cost spill memory (`WINMAC_RCP_FAST`).
     options.rcp_fast &= !crate::mac_switches::rcp_exact_for(container);
+    // First reads of written textures without a fence, in the programs asked for (`WINMAC_NOFENCE`).
+    options.own_reads &= crate::mac_switches::nofence_for(container);
     // The whole-wave switch's LDS part, if a list leaves this program out.
     options.halves_whole_wave_no_lds =
         options.halves_whole_wave && !crate::mac_switches::whole_wave_lds_for(container);
@@ -1680,6 +1693,7 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { rcp_fast: true, ..off }));
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { mesh_pull: true, ..off }));
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { rect_vertices: true, ..off }));
+        assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { own_reads: true, ..off }));
         let fast = winmac_shader::emit::Options { fast_math: true, fast_flush: true, ..off };
         assert_ne!(translation_build(fast), translation_build(winmac_shader::emit::Options { fast_minmax: true, ..fast }));
     }

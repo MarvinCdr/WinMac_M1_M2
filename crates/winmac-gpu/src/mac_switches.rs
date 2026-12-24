@@ -476,6 +476,47 @@ pub(crate) fn rect_vertex() -> bool {
     })
 }
 
+/// The programs `WINMAC_NOFENCE=1` takes: the volumetric light's 32 gathers. Compiled both ways on an M1 Max
+/// (ZverDVD, 17 December) every one spills less, 9744 bytes in all to 4896. One a line.
+const LIGHT_VOLUME: &str = include_str!("metal/light_volume.txt");
+
+/// mac: `WINMAC_NOFENCE` (off by default; from ZverDVD's `VICTORY_NOFENCE`, GPL-3.0): the compute programs
+/// whose reads of a texture they write, before they write any, go through a read-only view, for which the
+/// converter puts no fence (`winmac_shader::emit::Options::own_reads`): `1` those of the volumetric light
+/// ([`LIGHT_VOLUME`]), `all`, or a list of 16-digit hashes. ZverDVD: −0.75 ms in those programs.
+fn nofence_programs() -> Option<&'static (bool, Vec<String>)> {
+    static ASKED: OnceLock<Option<(bool, Vec<String>)>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            let value = std::env::var("WINMAC_NOFENCE").ok();
+            let programs = match value.as_deref().map(str::trim) {
+                None | Some("" | "0") => return None,
+                Some("1") => (false, LIGHT_VOLUME.lines().map(str::to_owned).collect()),
+                Some(all) if all.eq_ignore_ascii_case("all") => (true, Vec::new()),
+                Some(list) => {
+                    let hashes: Vec<String> = list.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect();
+                    if !hashes.iter().all(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+                        tracing::warn!(list, "WINMAC_NOFENCE is neither 0, 1, all nor a list of 16-digit hashes: off");
+                        return None;
+                    }
+                    (false, hashes)
+                }
+            };
+            tracing::info!(all = programs.0, programs = programs.1.len(), "WINMAC_NOFENCE: these compute programs read the textures they write through read-only views, before they write any");
+            Some(programs)
+        })
+        .as_ref()
+}
+
+/// Whether `WINMAC_NOFENCE` takes the program in `container`.
+pub(crate) fn nofence_for(container: &[u8]) -> bool {
+    nofence_programs().is_some_and(|(all, list)| *all || list.iter().any(|h| *h == blake3::hash(container).to_hex()[..16]))
+}
+
+pub(crate) fn nofence() -> bool {
+    nofence_programs().is_some()
+}
+
 /// The programs (the title's hashes) that keep exact reciprocals with `WINMAC_RCP_FAST=1`: with the
 /// host's own they spill more. ZverDVD's list (made 17 Dec 2026 on an M1 Max from the spill bytes of
 /// both translations); shortcut: not remade on the M2 Pro, redo it if spills show up. Sorted, one a line.

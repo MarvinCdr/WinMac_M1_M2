@@ -14,6 +14,25 @@ thread_local! {
     /// Whether vertex modules finished on this thread complete rectangle
     /// lists by themselves ([`RectVerticesScope`]; mac).
     static RECT_VERTICES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether compute modules finished on this thread read the textures they write through read-only views
+    /// before they write them ([`OwnReadsScope`]; mac).
+    static OWN_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mac (`emit::Options::own_reads`): as [`CleanScope`], whether the compute modules made from here on get
+/// `Module::read_before_own_writes`.
+pub(crate) struct OwnReadsScope(bool);
+
+impl OwnReadsScope {
+    pub(crate) fn new(on: bool) -> Self {
+        OwnReadsScope(OWN_READS.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for OwnReadsScope {
+    fn drop(&mut self) {
+        OWN_READS.with(|c| c.set(self.0));
+    }
 }
 
 /// Mac (`emit::Options::rect_vertices`): as [`CleanScope`], whether the vertex
@@ -838,6 +857,10 @@ impl Shader {
             self.m.optimise(passes);
         }
         self.m.guard_material_work(self.pixel);
+        // Mac: reads of the textures a compute program writes, before it does.
+        if OWN_READS.with(std::cell::Cell::get) && self.threads.is_some() && self.mesh.is_none() && self.gs.is_none() {
+            self.m.read_before_own_writes();
+        }
         // Mac: a vertex program's rectangles, whole (or the program as it is).
         if RECT_VERTICES.with(std::cell::Cell::get) && !self.pixel && self.threads.is_none() && self.mesh.is_none() && self.gs.is_none() {
             self.complete_rectangles();

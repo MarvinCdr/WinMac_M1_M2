@@ -14,6 +14,7 @@ use crate::structure::Map;
 pub(crate) mod opt;
 /// Mac (`emit::Options::rect_vertices`, `WINMAC_METAL_RECT_VERTEX=1`): a vertex program
 /// that completes the console's rectangle lists by itself.
+pub(crate) mod own_reads;
 pub(crate) mod rect_vertices;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
