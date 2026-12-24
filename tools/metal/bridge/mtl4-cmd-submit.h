@@ -1766,6 +1766,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                                          (uint32_t)pd->pa[7], (uint32_t)pd->out_off };
                         }
                         struct pull_params prm = { (uint32_t)pulled, (uint32_t)pull_ring_bytes(), (uint32_t)pull_ahead(), 0 };
+                        // WINMAC_METAL_PULL_ONE_ENC: an encoder the prep opens itself holds the kernels too.
+                        const int one_enc = pull_one_enc() && !ce4;
                         M4_PREP_DISPATCH();
                         if (ok) {
                             if (compute_dirty) {
@@ -1784,9 +1786,16 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                             ce4_stages_dirty |= MTLStageDispatch;
                             compute_dirty = 1;
                             // The kernels in an encoder of their own after the prep's: their groups and records are
-                            // read in fence order.
-                            M4_END_CE4();
-                            M4_PREP_DISPATCH();
+                            // read in fence order (WINMAC_METAL_PULL_ONE_ENC: after a barrier in the prep's, which
+                            // orders the indirect fetches as WINMAC_MTL4_CLAMP_BARRIER's does).
+                            if (one_enc) {
+                                [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                                             visibilityOptions:MTL4VisibilityOptionDevice];
+                                M4_RESET_C();
+                            } else {
+                                M4_END_CE4();
+                                M4_PREP_DISPATCH();
+                            }
                         }
                         if (ok) {
                             // What these write may take the place of what an earlier pulled pass's vertex stage reads:

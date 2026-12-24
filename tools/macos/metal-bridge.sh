@@ -5611,6 +5611,21 @@ _Static_assert(sizeof(struct clamp_job) == 48, "clamp_job must match MSL ClampJo
 static id<MTLFence> pfence[2];
 static int pfence_armed[2];
 static u64 pull_seq;
+// WINMAC_METAL_PULL_ONE_ENC=1 (off by default; from ZverDVD's VICTORY_METAL_PULL_ONE_ENC, GPL-3.0; ZverDVD: encoder
+// gaps -0.29 ms): a pass's mesh pull kernels go into its prep's encoder after a barrier, not into one of their own
+// (one encoder boundary less before the pass). Only where the prep opened that encoder itself: in one that holds the
+// title's dispatches the kernels' wait for `pfence` would hold those back too. On the Metal 4 queue the barrier is
+// the same as WINMAC_MTL4_CLAMP_BARRIER's.
+static int pull_one_enc(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("WINMAC_METAL_PULL_ONE_ENC");
+        on = v && strcmp(v, "1") == 0;
+        if (on) fprintf(stderr, "winmac_metal: mesh pull: WINMAC_METAL_PULL_ONE_ENC=1: a pass's kernels go into its prep's own encoder, after a barrier\n");
+    }
+    return on;
+}
 static int pull_ahead(void)
 {
     static int on = -1;
@@ -8252,7 +8267,11 @@ static NTSTATUS submit(void *p)
                                                          (uint32_t)pd->pa[7], (uint32_t)pd->out_off };
                         }
                         struct pull_params prm = { (uint32_t)pulled, (uint32_t)pull_ring_bytes(), (uint32_t)pull_ahead(), 0 };
+                        // WINMAC_METAL_PULL_ONE_ENC: a concurrent encoder of the prep's own holds the kernels too.
+                        const int one_enc = pull_one_enc() && !compute;
+                        if (one_enc) want_conc = 1;
                         COMPUTE
+                        if (one_enc) want_conc = 0;
                         if (compute_dirty) {
                             [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
                             compute_dirty = 0;
@@ -8266,11 +8285,15 @@ static NTSTATUS submit(void *p)
                         [compute dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
                         RESET_COMPUTE_CACHE();
                         // The kernels in an encoder of their own after the prep's: their groups and records are
-                        // read in fence order.
-                        END_COMPUTE
-                        want_conc = 1;
-                        COMPUTE
-                        want_conc = 0;
+                        // read in fence order (WINMAC_METAL_PULL_ONE_ENC: after a barrier in the prep's).
+                        if (one_enc) {
+                            [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                        } else {
+                            END_COMPUTE
+                            want_conc = 1;
+                            COMPUTE
+                            want_conc = 0;
+                        }
                         // What these write may take the place of what an earlier pulled pass's vertex stage reads: the
                         // last pass's (fence 0 always), or with WINMAC_METAL_MESH_PULL_AHEAD the one before the last
                         // (the fence of this pass's parity). A fence no pass updated since it was last waited for is
