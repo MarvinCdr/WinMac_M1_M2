@@ -181,6 +181,8 @@ let zverdvdOptions = [
            "With Mesh draws as compute on: meshes with clip distances and linked mesh/pixel pairs are pulled too. ZverDVD: un-pulled draws 144 → 0, frame 59.3 → 57.2 ms (one run). Translates those meshes again once.", def: "Off"),
     Option("METAL_PULL_ONE_ENC", "Mesh pull: one encoder", "1:On|0:Off",
            "With Mesh draws as compute on: a pass's mesh kernels share their setup's encoder (one encoder switch less per pass). ZverDVD: encoder gaps −0.29 ms a frame; frame within noise.", def: "Off"),
+    Option("METAL_PULL_LEAN", "Mesh pull: lean vertices", "reads:On",
+           "With Mesh draws as compute on: mesh compute writes only the vertex channels the pixel shader reads. ZverDVD: mesh kernels −0.35 ms a frame; frame within noise. Translates those meshes again once.", def: "Off"),
     Option("METAL_MESH_PULL_AHEAD", "Mesh compute runs ahead", "1:On|0:Off",
            "With mesh draws as compute: a 1 GB ring instead of 512 MB, so a pass's compute runs beside the pass before it. Unproven in ZverDVD. Does nothing without the option above.", def: "Off"),
 ]

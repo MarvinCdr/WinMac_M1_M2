@@ -957,6 +957,48 @@ impl MetalPipeline {
     }
 }
 
+/// `WINMAC_METAL_PULL_LEAN=reads` (from ZverDVD, GPL-3.0): the form of mesh program `ms` that writes only what
+/// `pixel` reads of its vertex (none: a pipeline without a pixel program), whose plain form is `plain`; `None` with
+/// the switch off, where every channel is read, and where the lean form is not translated, does not bind as the
+/// plain one or is no shorter.
+fn lean_form(ms: &Shader, plain: &Arc<super::Pulled>, pixel: Option<&Arc<Shader>>) -> Option<Arc<super::Pulled>> {
+    if !super::pull_lean_reads() {
+        return None;
+    }
+    let refused = |why: &str| {
+        tracing::debug!(mesh = %ms.hash, why, "WINMAC_METAL_PULL_LEAN: no lean form; the plain one runs");
+        None
+    };
+    let reads = match pixel {
+        Some(ps) => match ps.translated() {
+            Some(t) => Some(t.host.dxil.clone()),
+            None => return refused("the pixel program is not translated"),
+        },
+        None => None,
+    };
+    let keep = match winmac_shader::emit::pull_keep(&plain.vertex, reads.as_deref()) {
+        winmac_shader::emit::PullKept::Lean(keep) => keep,
+        winmac_shader::emit::PullKept::Whole => return None,
+        winmac_shader::emit::PullKept::Refused(why) => return refused(why),
+    };
+    let Some(lean) = super::translate_pull(ms, Some(keep)) else {
+        return refused("it is not translated");
+    };
+    let alike = match (lean.compute.translated(), plain.compute.translated()) {
+        (Some(a), Some(b)) => binds_alike(&a.host, &b.host),
+        _ => false,
+    };
+    if !alike {
+        return refused("it does not bind as the plain form");
+    }
+    if lean.stride >= plain.stride {
+        return refused("its vertex is no shorter");
+    }
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| tracing::info!(mesh = %ms.hash, lean = lean.stride, plain = plain.stride, "WINMAC_METAL_PULL_LEAN: first lean form"));
+    Some(lean)
+}
+
 /// `WINMAC_METAL_MESH_PULL_MORE=linked` (from ZverDVD, GPL-3.0): the pixel shader of `shaders` (the title's own,
 /// translated on its own; `Some(None)` for a pipeline without one) where it can take the place of the linked pair's
 /// in the pull variant of `base`; `None` where it cannot. A pair is linked only to bring the mesh program's outputs
@@ -1055,7 +1097,13 @@ impl PullPipeline {
             return None;
         };
         let src = base.variant_src.as_ref().filter(|s| s.glass.is_none() && s.geometry.is_none())?;
-        let pulled = super::translate_pull(ms)?;
+        let plain = super::translate_pull(ms, None)?;
+        // `WINMAC_METAL_PULL_LEAN=reads`: the form that writes what the pixel program reads alone, where there is one.
+        let pixel = match own_pixel {
+            Some(own) => own,
+            None => base.stages.iter().find(|(_, v)| *v == Visibility::Pixel).map(|(ps, _)| ps),
+        };
+        let pulled = lean_form(ms, &plain, pixel).unwrap_or(plain);
         let pull = pulled.compute.clone();
         let host = &pull.translated()?.host;
         let layout = layout(&[(host, Visibility::All)], true, true);

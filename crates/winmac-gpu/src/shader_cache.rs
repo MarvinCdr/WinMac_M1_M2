@@ -693,6 +693,18 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And a lean compute form (`WINMAC_METAL_PULL_LEAN=reads`): by the channels kept; none, nothing.
+    let key = match options.pull_keep.filter(|_| options.mesh_pull) {
+        Some(keep) => {
+            let mut h = blake3::Hasher::new();
+            h.update(&key);
+            h.update(b"mesh pull keep");
+            h.update(&[keep.count]);
+            h.update(keep.masks());
+            *h.finalize().as_bytes()
+        }
+        None => key,
+    };
     // And the exact zero sign for its readers under fast min/max (`WINMAC_MINMAX_ZERO_SIGN`); off, nothing.
     let key = if options.minmax_zero_sign && options.fast_minmax {
         let mut h = blake3::Hasher::new();
@@ -947,6 +959,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         // (`crate::pipeline::translate_pull`).
         mesh_pull: false,
         mesh_pull_clip: false,
+        pull_keep: None,
         // Only for a vertex program's second translation, which asks for it
         // (`crate::pipeline::Shader::translate_rectangles`).
         rect_vertices: false,

@@ -931,6 +931,26 @@ pub(crate) fn metal_pipeline<'a>(this: This) -> Option<&'a metal::MetalPipeline>
 /// passes with colour targets draw to. Both command queues (the bridge's
 /// Metal 3 submit and mtl4-cmd-submit.h).
 #[cfg(windows)]
+/// `WINMAC_METAL_PULL_LEAN=reads` (with `WINMAC_METAL_MESH_PULL=1`; off by default; from ZverDVD's
+/// `VICTORY_METAL_PULL_LEAN`, GPL-3.0; ZverDVD M1 Max: pull kernels -0.35 ms a frame, frame within noise): a pull
+/// variant's compute form writes to the ring only the channels of a vertex the pipeline's pixel program reads
+/// (`winmac_shader::emit::Options::pull_keep`); the vertex is shorter by the rest. ZverDVD's `f16` (16-bit elements
+/// packed) is not made here.
+#[cfg(windows)]
+pub(crate) fn pull_lean_reads() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let list = std::env::var("WINMAC_METAL_PULL_LEAN").unwrap_or_default();
+        let on = list.split(',').any(|n| n.trim() == "reads") && mesh_pull();
+        if on {
+            tracing::info!("WINMAC_METAL_PULL_LEAN=reads: a pulled mesh program writes only the channels of a vertex its pixel program reads");
+        }
+        on
+    })
+}
+
+/// `WINMAC_METAL_MESH_PULL_MORE=<clip,linked>` (see below).
+#[cfg(windows)]
 pub(crate) fn pull_more() -> (bool, bool) {
     static MORE: OnceLock<(bool, bool)> = OnceLock::new();
     *MORE.get_or_init(|| {
@@ -1014,9 +1034,14 @@ pub(crate) struct Pulled {
 /// program with its vertex program; `None` where its outputs have no such
 /// form, its container is gone or that fails. Once a shader.
 #[cfg(windows)]
-pub(crate) fn translate_pull(ms: &Shader) -> Option<Arc<Pulled>> {
-    static PULL: Mutex<Option<HashMap<[u8; 32], Option<Arc<Pulled>>>>> = Mutex::new(None);
-    if let Some(hit) = PULL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&ms.full_hash)) {
+///
+/// `keep` (`WINMAC_METAL_PULL_LEAN=reads`, [`pull_lean_reads`]): the lean form that writes these channels of a vertex
+/// alone; none: every channel.
+pub(crate) fn translate_pull(ms: &Shader, keep: Option<winmac_shader::emit::PullKeep>) -> Option<Arc<Pulled>> {
+    type Forms = HashMap<([u8; 32], Option<winmac_shader::emit::PullKeep>), Option<Arc<Pulled>>>;
+    static PULL: Mutex<Option<Forms>> = Mutex::new(None);
+    let form_key = (ms.full_hash, keep);
+    if let Some(hit) = PULL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&form_key)) {
         return hit.clone();
     }
     let base = ms.translated()?;
@@ -1040,6 +1065,7 @@ pub(crate) fn translate_pull(ms: &Shader) -> Option<Arc<Pulled>> {
             .unwrap_or_else(crate::shader_cache::runtime_options);
         options.mesh_pull = true;
         options.mesh_pull_clip = clip;
+        options.pull_keep = keep;
         if container.is_empty() {
             tracing::info!(mesh = %ms.hash, "mesh pull: the container is gone; no pull variant");
             None
@@ -1063,7 +1089,7 @@ pub(crate) fn translate_pull(ms: &Shader) -> Option<Arc<Pulled>> {
             }
         }
     };
-    PULL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(ms.full_hash, result.clone());
+    PULL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(form_key, result.clone());
     result
 }
 

@@ -1082,6 +1082,11 @@ pub struct Options {
     /// vertex like the others, and the vertex program declares them as the mesh program does, so the rasteriser
     /// clips by them as before. The shader cache keys on it.
     pub mesh_pull_clip: bool,
+    /// Mac (`WINMAC_METAL_PULL_LEAN=reads`; from ZverDVD's `VICTORY_METAL_PULL_LEAN`, GPL-3.0), with `mesh_pull`:
+    /// the compute form writes to the scratch ring only the channels of a vertex named here ([`PullKeep`], made by
+    /// [`pull_keep`] for the pipeline's pixel program); the vertex is shorter by the rest, which the vertex program
+    /// outputs as zeros. The shader cache keys on it.
+    pub pull_keep: Option<PullKeep>,
     /// `WINMAC_METAL_RECT_VERTEX=1` (mac; from ZverDVD's `VICTORY_METAL_RECT_VERTEX`):
     /// a vertex program of rectangle lists makes the six vertices of each
     /// rectangle's two triangles itself (`bitcode::rect_vertices`), for a draw
@@ -1333,6 +1338,107 @@ pub fn pull_parts(dxil: &[u8]) -> Option<(u32, Vec<u8>, Vec<u8>)> {
 /// value, nothing per primitive.
 pub fn mesh_pullable(dxil: &[u8]) -> bool {
     mesh_pullable_with(dxil, false)
+}
+
+/// Mac ([`Options::pull_keep`]): the channels of a vertex a compute form writes to the scratch ring. `masks[k]` is
+/// for the `k`-th of the mesh program's output elements that have a register, which is the vertex program's `k`-th
+/// output; bit `c` is the element's channel `c`. The first `count` are meant. An element's kept channels are one run,
+/// from the first read to the last (one store, one load), so two sets of read channels with the same runs are the
+/// same value here, and the same form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PullKeep {
+    pub count: u8,
+    pub masks: [u8; 32],
+}
+
+impl PullKeep {
+    /// The masks meant.
+    pub fn masks(&self) -> &[u8] {
+        &self.masks[..usize::from(self.count).min(32)]
+    }
+}
+
+/// What [`pull_keep`] finds for a pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullKept {
+    /// Every channel is read: the plain form is the one.
+    Whole,
+    /// These alone.
+    Lean(PullKeep),
+    /// No lean form for this pair, and why: the plain one runs.
+    Refused(&'static str),
+}
+
+impl PullKept {
+    /// The channels kept, where there is a lean form.
+    pub fn lean(self) -> Option<PullKeep> {
+        match self {
+            PullKept::Lean(keep) => Some(keep),
+            _ => None,
+        }
+    }
+}
+
+/// Mac ([`Options::pull_keep`]): what the compute form whose vertex program is `vertex` (the plain form's,
+/// [`pull_parts`]) need write for pixel program `pixel` (translated; none: a pipeline without one, which needs the
+/// position and the other system values alone). An element without a system value keeps the channels the pixel
+/// program reads of the input with its semantic, from the first to the last; every other element is whole.
+///
+/// Refused, so that the plain form runs: where a container is not read or the program has more than 32 outputs;
+/// where the pixel program reads the values of a primitive's other vertices ([`VERTEX_DELTAS`]); and where an input
+/// the pixel program reads has no output of its semantic in its register with those channels (the two are matched
+/// by semantic here, as a linked pair's pruning does: should a host match them by register, an output elsewhere
+/// would be zeroed under a read).
+pub fn pull_keep(vertex: &[u8], pixel: Option<&[u8]>) -> PullKept {
+    let Some(outputs) = Container::parse(vertex).ok().and_then(|c| signature(c.part(FourCC::OSG1)?.data).ok()) else {
+        return PullKept::Refused("the vertex program's outputs are not read");
+    };
+    let Some(count) = u8::try_from(outputs.len()).ok().filter(|&n| n <= 32) else {
+        return PullKept::Refused("more than 32 outputs");
+    };
+    let reads = match pixel {
+        Some(pixel) => {
+            let inputs = match Container::parse(pixel).map(|c| c.part(FourCC::ISG1).map(|p| signature(p.data))) {
+                Ok(Some(Ok(inputs))) => inputs,
+                Ok(None) => Vec::new(),
+                _ => return PullKept::Refused("the pixel program's inputs are not read"),
+            };
+            let Ok(reads) = pixel_input_reads(pixel) else {
+                return PullKept::Refused("the pixel program's inputs are not read");
+            };
+            if inputs.iter().any(|i| VERTEX_DELTAS.contains(&i.name.as_str())) {
+                return PullKept::Refused("the pixel program reads a primitive's other vertices");
+            }
+            for input in inputs.iter().filter(|i| i.kind == 0) {
+                let key = (input.name.to_ascii_uppercase(), input.index);
+                let read = reads.get(&key).copied().unwrap_or(0);
+                let provided = |o: &&container::SigElement| {
+                    o.kind == 0
+                        && (o.name.to_ascii_uppercase(), o.index) == key
+                        && o.row == input.row
+                        && read & !(lower::mesh::all_channels(o) << o.col) == 0
+                };
+                if read != 0 && !outputs.iter().any(|o| provided(&o)) {
+                    return PullKept::Refused("a pixel input read has no output of its register and channels");
+                }
+            }
+            reads
+        }
+        None => lower::KeptOutputs::new(),
+    };
+    let mut keep = PullKeep { count, masks: [0; 32] };
+    let mut less = false;
+    for (k, e) in outputs.iter().enumerate() {
+        let all = lower::mesh::all_channels(e);
+        keep.masks[k] = if e.kind != 0 {
+            all
+        } else {
+            let read = reads.get(&(e.name.to_ascii_uppercase(), e.index)).copied().unwrap_or(0);
+            lower::mesh::kept_run((read >> e.col) & all)
+        };
+        less |= keep.masks[k] != all;
+    }
+    if less { PullKept::Lean(keep) } else { PullKept::Whole }
 }
 
 /// [`mesh_pullable`], with `clip` ([`Options::mesh_pull_clip`]) also for a program with clip distances.
@@ -1937,6 +2043,7 @@ fn emit_form_with(
             rcp_fast: options.rcp_fast && matches!(native.stage, HwStage::Cs | HwStage::Ps),
             mesh_pull: options.mesh_pull,
             mesh_pull_clip: options.mesh_pull && options.mesh_pull_clip,
+            pull_keep: options.pull_keep.filter(|_| options.mesh_pull),
             halves_order: options.halves_order,
             fast_math: options.fast_math,
             fast_first: options.halves_fast_first,
@@ -2107,6 +2214,92 @@ mod tests {
     use super::container::SigElement;
     use super::shader::Shader;
     use super::*;
+
+    /// `Options::pull_keep` (`WINMAC_METAL_PULL_LEAN=reads`): an element keeps the run of channels from the first
+    /// read to the last, one nothing reads none; system values are whole; masks go by register; masks for another
+    /// number of elements are left aside. The vertex program declares what it did before.
+    #[test]
+    fn a_lean_pulled_vertex_is_the_runs_of_channels_kept() {
+        use lower::mesh::{PullPlace, kept_run, pull_places, pull_vertex_program};
+        for (read, kept) in [(0u8, 0u8), (0b0001, 0b0001), (0b0100, 0b0100), (0b1010, 0b1110), (0b1001, 0b1111), (0b0110, 0b0110)] {
+            assert_eq!(kept_run(read), kept, "{read:#06b}");
+        }
+        let el = |kind: u8, row: Option<u32>, cols: u8| SigElement {
+            name: "E".into(),
+            index: 0,
+            kind,
+            comp: 9,
+            interp: 0,
+            row,
+            col: 0,
+            cols,
+            usage: 0,
+            half: false,
+        };
+        let outs = [el(3, Some(0), 4), el(6, Some(1), 2), el(0, None, 4), el(0, Some(2), 4), el(0, Some(3), 3), el(0, Some(4), 4), el(0, Some(5), 2)];
+        let at = |at: u32, first: u8, cols: u8| Some(PullPlace { at, first, cols });
+        let plain = (vec![at(0, 0, 4), at(16, 0, 2), None, at(24, 0, 4), at(40, 0, 3), at(52, 0, 4), at(68, 0, 2)], 76);
+        assert_eq!(pull_places(&outs, None), plain);
+        let mut keep = PullKeep { count: 6, masks: [0; 32] };
+        keep.masks[..6].copy_from_slice(&[0, 0, 0b1010, 0, 0b1100, 0b1111]);
+        assert_eq!(
+            pull_places(&outs, Some(&keep)),
+            (vec![at(0, 0, 4), at(16, 0, 2), None, at(24, 1, 3), at(36, 0, 0), at(36, 2, 2), at(44, 0, 2)], 52)
+        );
+        assert_eq!(pull_places(&outs, Some(&PullKeep { count: 5, ..keep })), plain);
+        let turned = [el(0, Some(2), 2), el(3, Some(0), 4), el(0, Some(1), 4)];
+        let mut by_register = PullKeep { count: 3, masks: [0; 32] };
+        by_register.masks[..3].copy_from_slice(&[0, 0b0001, 0b0010]);
+        assert_eq!(pull_places(&turned, Some(&by_register)), (vec![at(0, 1, 1), at(4, 0, 4), at(20, 0, 1)], 24));
+        let shape = |vertex: &[u8]| {
+            let declared = signature(Container::parse(vertex).unwrap().part(FourCC::OSG1).unwrap().data).unwrap();
+            declared.iter().map(|e| (e.kind, e.row, e.cols)).collect::<Vec<_>>()
+        };
+        let (lean, whole) = (pull_vertex_program(&outs, Some(&keep)), pull_vertex_program(&outs, None));
+        assert_eq!(shape(&lean), shape(&whole));
+        assert_ne!(lean, whole);
+    }
+
+    /// [`pull_keep`]: from the plain form's vertex program and the pixel program's reads, by semantic; nothing where
+    /// every channel is read; refused where an input read has no output of its register and channels.
+    #[test]
+    fn what_a_lean_form_keeps_is_what_the_pixel_program_reads() {
+        let el = |name: &str, index: u32, kind: u8, row: u32, col: u8, cols: u8| SigElement {
+            name: name.into(),
+            index,
+            kind,
+            comp: 9,
+            interp: 0,
+            row: Some(row),
+            col,
+            cols,
+            usage: (1 << cols) - 1,
+            half: false,
+        };
+        let outs = [el("SV_Position", 0, 3, 0, 0, 4), el("TEXCOORD", 0, 0, 1, 0, 4), el("TEXCOORD", 1, 0, 2, 0, 2), el("COLOR", 0, 0, 2, 2, 2)];
+        let vertex = lower::mesh::pull_vertex_program(&outs, None);
+        let read = |name: &str, index: u32, row: u32, col: u8, cols: u8, read: u8| SigElement { usage: read, ..el(name, index, 0, row, col, cols) };
+        let pixel = |inputs: Vec<SigElement>| {
+            let mut s = Shader::new(true);
+            s.inputs = inputs;
+            s.m.terminate(s.entry, bitcode::Term::Ret);
+            s.finish()
+        };
+        let some = pixel(vec![read("TEXCOORD", 0, 1, 0, 4, 0b0110), read("TEXCOORD", 1, 2, 0, 2, 0), read("COLOR", 0, 2, 2, 2, 0b10)]);
+        let keep = pull_keep(&vertex, Some(&some)).lean().expect("less than every channel");
+        assert_eq!(keep.masks(), [0b1111, 0b0110, 0, 0b10]);
+        assert_eq!(pull_keep(&vertex, None).lean().expect("the position alone").masks(), [0b1111, 0, 0, 0]);
+        let all = pixel(vec![read("texcoord", 0, 1, 0, 4, 0b1111), read("TEXCOORD", 1, 2, 0, 2, 0b0011), read("COLOR", 0, 2, 2, 2, 0b0011)]);
+        assert_eq!(pull_keep(&vertex, Some(&all)), PullKept::Whole);
+        let refused = |inputs: Vec<SigElement>| matches!(pull_keep(&vertex, Some(&pixel(inputs))), PullKept::Refused(_));
+        assert!(refused(vec![read("TEXCOORD", 0, 3, 0, 4, 0b0110)]), "another register");
+        assert!(refused(vec![read("TEXCOORD", 1, 2, 0, 3, 0b0100)]), "a channel past the output's");
+        assert!(refused(vec![read("NORMAL", 0, 4, 0, 4, 0b0001)]), "no such output");
+        assert!(!refused(vec![read("NORMAL", 0, 4, 0, 4, 0)]), "an input that is not read asks for nothing");
+        assert!(refused(vec![read("TEXCOORD", 0, 1, 0, 4, 0b0110), read(VERTEX_DELTAS[0], 0, 5, 0, 4, 0b0001)]), "other vertices");
+        assert!(matches!(pull_keep(b"not a container", None), PullKept::Refused(_)));
+        assert!(matches!(pull_keep(&vertex, Some(b"not one either")), PullKept::Refused(_)));
+    }
 
     /// A translated mesh shader's output bytes, as the runtime counts them.
     fn mesh_bytes(dxil: &[u8]) -> Option<u32> {

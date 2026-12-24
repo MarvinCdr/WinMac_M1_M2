@@ -2168,7 +2168,10 @@ impl<'a> Lower<'a> {
                 // stores went to the scratch ring). Its container carries the
                 // vertex program that reads the ring (`emit::pull_parts`).
                 let pulled = (self.x.mac.mesh_pull && self.s.mesh.is_some())
-                    .then(|| (mesh::pull_places(&self.s.outputs).1, mesh::pull_vertex_program(&self.s.outputs)));
+                    .then(|| {
+                        let keep = self.x.mac.pull_keep.as_ref();
+                        (mesh::pull_places(&self.s.outputs, keep).1, mesh::pull_vertex_program(&self.s.outputs, keep))
+                    });
                 if pulled.is_some() {
                     self.s.mesh = None;
                     self.s.inputs.clear();
