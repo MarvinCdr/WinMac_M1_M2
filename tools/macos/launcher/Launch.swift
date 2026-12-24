@@ -150,7 +150,7 @@ let zverdvdOptions = [
     Option("METAL_COPIES_IN_COMPUTE", "Copies in compute", "1:On|0:Off",
            "Small buffer copies next to compute work run inside it, with no blit encoder between. ZverDVD: −0.46 ms of encoder gaps.", def: "Off"),
     Option("METAL_TILE16", "Small tiles for small passes", "1:Up to 65,536 pixels|32768:Up to 32,768 pixels|16384:Up to 16,384 pixels",
-           "Small render targets use 16 × 16 tiles so more GPU cores work on them. ZverDVD: up to −0.4 ms a small pass on an M1 Max; the M2 Pro has 19 GPU cores, so the best limit may be lower.", def: "Off"),
+           "Small render targets use 16 × 16 tiles so more GPU cores work on them. ZverDVD: up to −0.4 ms a small pass on an M1 Max; this M2 Pro has 16 GPU cores, so the best limit may be lower.", def: "Off"),
     Option("METAL_DETILE_BYTES", "Even texture work across threads", "1:On|0:Off",
            "Texture uploads are shared among threads by the bytes they read, not by texture size, so one big texture does not hold the rest back. Fewer stutters while streaming.", def: "Off"),
     Option("METAL_BG_REFRESH", "Texture refresh in the background", "1:On|0:Off",
