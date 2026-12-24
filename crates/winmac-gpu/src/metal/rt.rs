@@ -1204,10 +1204,21 @@ fn sizes() -> Option<&'static Sizes> {
 /// the list that built it kept the record).
 pub(crate) struct SizeSlot(u64);
 
+/// `WINMAC_MTL4_RT_SIZE_DIRECT=1`: the bridge's Metal 4 queue writes a compacted size as Metal 4 gives it, 64 bits,
+/// straight into its slot, so a slot is 8 bytes (on 8) there.
+fn slot_bytes() -> u64 {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| if std::env::var("WINMAC_MTL4_RT_SIZE_DIRECT").is_ok_and(|v| v.trim() == "1") { 8 } else { 4 })
+}
+
+/// Slots let go since the start: `[with a size the GPU wrote, still 0]`. A slot let go at 0 is a structure
+/// whose compacted size never reached the CPU: what the title was told for it is 0 too.
+static SLOTS_SEEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 impl SizeSlot {
     fn take() -> Option<Arc<SizeSlot>> {
         let s = sizes()?;
-        let at = s.free.lock().unwrap_or_else(|e| e.into_inner()).take(4)?;
+        let at = s.free.lock().unwrap_or_else(|e| e.into_inner()).take(slot_bytes())?;
         // SAFETY: the slot's own dword; no build writes it until this one's is recorded.
         unsafe { s.buffer.at.add(at as usize).cast::<u32>().write_volatile(0) };
         Some(Arc::new(SizeSlot(at)))
@@ -1222,8 +1233,9 @@ impl SizeSlot {
 
 impl Drop for SizeSlot {
     fn drop(&mut self) {
+        SLOTS_SEEN[usize::from(self.read() == 0)].fetch_add(1, Ordering::Relaxed);
         if let Some(s) = sizes() {
-            s.free.lock().unwrap_or_else(|e| e.into_inner()).give(self.0, 4);
+            s.free.lock().unwrap_or_else(|e| e.into_inner()).give(self.0, slot_bytes());
         }
     }
 }
@@ -2775,9 +2787,11 @@ pub(crate) fn tick() {
         let w: [u64; 2] = std::array::from_fn(|i| WALKS[i].load(Ordering::Relaxed));
         tracing::info!(
             "metal rt: only: prebuilds answered with Metal's sizes, {:.1} MiB of results told since the start; compacted sizes asked: {} answered from the structure, {} with 0, {} of another type; \
-             the title's failed structure allocations {}; dispatches of programs that still walk the console's structures, dropped: {} (of {} programs)",
+             the title's failed structure allocations {}; dispatches of programs that still walk the console's structures, dropped: {} (of {} programs); \
+             size slots let go with a size {}, still 0 {}",
             pre[1] as f64 / f64::from(1u32 << 20), a[0], a[1], a[2],
-            crate::bvh::alloc_failures().map_or_else(|| "not known".to_owned(), |n| n.to_string()), w[0], w[1]
+            crate::bvh::alloc_failures().map_or_else(|| "not known".to_owned(), |n| n.to_string()), w[0], w[1],
+            SLOTS_SEEN[0].load(Ordering::Relaxed), SLOTS_SEEN[1].load(Ordering::Relaxed)
         );
     }
     if pre[2] > 0 {

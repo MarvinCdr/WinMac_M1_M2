@@ -143,6 +143,12 @@ let advancedGraphics = [
 ]
 // Local add-on: speed-ups ported from ZverDVD (Animacustoms/ZverDVD_M1_Max, GPL-3.0), all off unless turned on here.
 let rayOptions = [
+    Option("MTL4_RT_SYNC", "Fence ray-structure builds (indoor sky fix)", "1:Own encoders|2:Own encoders + barrier each",
+           "Hardware rays, Metal 4 queue only. Structure builds, copies and size writes run in encoders of their own, ordered by the queue's fence, as on the Metal 3 queue (which shows clean interiors here). Test: a room by day with Hardware rays; the sky-blue light and blotches should go. Costs a few encoder breaks a frame.", def: "Off"),
+    Option("MTL4_RT_SIZE_DIRECT", "Compacted sizes written directly", "1:On|0:Off",
+           "Hardware rays, Metal 4 queue only. A structure's compacted size goes straight into its slot instead of through a staging copy. On the Metal 4 queue the game never compacted a structure in any log (thousands on Metal 3). The log line 'size slots let go with a size N, still 0 M' tells whether sizes arrive.", def: "Off"),
+    Option("METAL_RT_ASK_PERCENT", "Tell the game full structure sizes", "100:Full size",
+           "Hardware rays. A diagnostic and workaround: the game's ask for a compacted size is answered on the CPU with the structure's full size, so it never waits for the GPU's answer. Uses more memory (no compaction).", def: "Off"),
     Option("METAL_RT_FAST_TRACE", "Structures for fast tracing", "1:Top levels|2:Top + static bottom levels",
            "Hardware rays only. Ray structures are built for faster traversal (Metal's prefer-fast-intersection) at the cost of slower builds. Ray programs are about half the GPU time here, so faster traversal can pay. 2 also builds the never-updated bottom levels that way, once. Not measured on any Mac yet.", def: "Off"),
     Option("METAL_RT_TOP_REFIT", "Update top levels in place", "12:12 in a row|6:6 in a row|24:24 in a row",

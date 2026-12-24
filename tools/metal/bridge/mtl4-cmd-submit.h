@@ -224,6 +224,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         const int mesh_war = mtl4_mesh_war_mode();
         const MTL4VisibilityOptions alias_vis = mtl4_alias_on() ? MTL4VisibilityOptionResourceAlias : 0;
         const int rt_split = mtl4_rt_split_n();
+        const int rt_sync = mtl4_rt_sync_mode();
+        const int rt_size_direct = mtl4_rt_size_direct_on();
+        u64 prev_kind = 0;
         const int clamp_barrier = mtl4_clamp_barrier_on();
         const int gt_level = gt_env_level();
         const int gt_split = (gt_level >= 2);
@@ -664,6 +667,24 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         if (_w & MTLStageDispatch) { ce4_stages_dirty &= ~MTLStageDispatch; compute_dirty = 0; } \
         if (_w & MTLStageBlit) { ce4_stages_dirty &= ~MTLStageBlit; M4_BLIT_RESET(); } \
         if (_w & MTLStageAccelerationStructure) { acc_n = 0; acc_has_blas = 0; acc_has_tlas = 0; } \
+    } \
+} while (0)
+// WINMAC_MTL4_RT_SYNC: a run of ray-structure commands in a compute encoder of its own (mtl4_rt_sync_mode).
+#define M4_IS_RT_OP(k) ((k) == K_BUILD_BOTTOM || (k) == K_BUILD_TOP || (k) == K_RT_COPY || (k) == K_RT_SIZE)
+#define M4_RT_SYNC_BEGIN() do { \
+    if (rt_sync && ce4 && !M4_IS_RT_OP(prev_kind)) M4_END_CE4(); \
+} while (0)
+#define M4_RT_SYNC_BAR() do { \
+    if (rt_sync == 2 && ce4) { \
+        [ce4 barrierAfterEncoderStages:M4_CE_ALL3 beforeEncoderStages:M4_CE_ALL3 \
+                     visibilityOptions:MTL4VisibilityOptionDevice]; \
+        acc_n = 0; acc_has_blas = 0; acc_has_tlas = 0; \
+    } \
+} while (0)
+#define M4_RT_SYNC_END() do { \
+    if (rt_sync && ce4) { \
+        u64 _nk = at + len < a->words ? (w[at + len] & 0xffff) : 0; \
+        if (!M4_IS_RT_OP(_nk)) M4_END_CE4(); \
     } \
 } while (0)
 #define M4_BLIT_BARRIER() do { \
@@ -2413,10 +2434,12 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 }
                 u64 rt_at = rt_scratch_used;
                 rt_scratch_used += rt_need;
+                M4_RT_SYNC_BEGIN();
                 M4_GT_OWN(GT_ACCEL);
                 M4_PREP_ACCEL();
                 if (!ok) break;
                 M4_GT_OWNED(GT_ACCEL);
+                M4_RT_SYNC_BAR();
                 int acc_haz = acc_has_tlas;
                 if (!acc_haz) {
                     for (int i = 0; i < acc_n; i++) {
@@ -2446,6 +2469,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     M4_FLUSH_MID_CB(0);
                     rt_scratch_used = 0;
                 }
+                M4_RT_SYNC_END();
                 break;
             }
             case K_BUILD_TOP: {
@@ -2458,10 +2482,12 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 }
                 u64 rt_at = rt_scratch_used;
                 rt_scratch_used += rt_need;
+                M4_RT_SYNC_BEGIN();
                 M4_GT_OWN(GT_ACCEL);
                 M4_PREP_ACCEL();
                 if (!ok) break;
                 M4_GT_OWNED(GT_ACCEL);
+                M4_RT_SYNC_BAR();
                 // TLAS reads previously built BLASes; barrier after BLAS builds/copies or overlapping TLAS destination/scratch.
                 int top_haz = acc_has_blas;
                 if (!top_haz) {
@@ -2493,15 +2519,18 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 }
                 acc_has_tlas = 1;
                 ce4_stages_dirty |= MTLStageAccelerationStructure;
+                M4_RT_SYNC_END();
                 break;
             }
             case K_RT_COPY: {
                 if (len != 4 || !o[0] || !o[1] || o[0] == o[1]) { ok = 0; break; }
                 if (cur_trail) cur_trail->rt_ops++;
+                M4_RT_SYNC_BEGIN();
                 M4_GT_OWN(GT_ACCEL);
                 M4_PREP_ACCEL();
                 if (!ok) break;
                 M4_GT_OWNED(GT_ACCEL);
+                M4_RT_SYNC_BAR();
                 int copy_haz = acc_has_tlas;
                 if (!copy_haz) {
                     for (int i = 0; i < acc_n; i++) {
@@ -2521,14 +2550,17 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 acc_dst[acc_n] = o[0]; acc_src[acc_n] = o[1]; acc_sb[acc_n] = 0; acc_se[acc_n] = 0; acc_n++;
                 acc_has_blas = 1;
                 ce4_stages_dirty |= MTLStageAccelerationStructure;
+                M4_RT_SYNC_END();
                 break;
             }
             case K_RT_SIZE: {
                 if (len != 4 || !o[0] || !o[1] || o[2] % 4 || o[2] + 4 > ((id<MTLBuffer>)OBJ(o[1])).length) { ok = 0; break; }
                 if (!mtl4_rt_size_buf) { ok = 0; break; }
+                M4_RT_SYNC_BEGIN();
                 M4_GT_OWN(GT_ACCEL);
                 M4_PREP_ACCEL();
                 if (!ok) break;
+                M4_RT_SYNC_BAR();
                 if (mtl4_rt_size_off + 8 > MTL4_RT_SIZE_BUF_BYTES) {
                     M4_END_CE4();
                     mtl4_rt_size_off = 0;
@@ -2555,6 +2587,25 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     acc_has_blas = 0;
                     acc_has_tlas = 0;
                 }
+                // WINMAC_MTL4_RT_SIZE_DIRECT: each size straight into its own 8-byte slot, where every slot of the batch is one.
+                int sz_direct = rt_size_direct;
+                for (u64 bi = 0; sz_direct && bi < batch_n; bi++) {
+                    const u64 *bo = w + at + bi * 4ull + 1;
+                    if (bo[2] % 8 || bo[2] + 8 > ((id<MTLBuffer>)OBJ(bo[1])).length) sz_direct = 0;
+                }
+                if (sz_direct) {
+                    for (u64 bi = 0; bi < batch_n; bi++) {
+                        const u64 *bo = w + at + bi * 4ull + 1;
+                        __unsafe_unretained id<MTLBuffer> db = OBJ(bo[1]);
+                        [ce4 writeCompactedAccelerationStructureSize:OBJ(bo[0])
+                                                            toBuffer:MTL4BufferRangeMake(db.gpuAddress + bo[2], 8)];
+                    }
+                    // What reads a slot next (the answer's copy) waits for the structure stage (M4_PREP_BLIT).
+                    ce4_stages_dirty |= MTLStageAccelerationStructure;
+                    at += (batch_n - 1ull) * 4ull;
+                    M4_RT_SYNC_END();
+                    break;
+                }
                 u64 base_sz_off = mtl4_rt_size_off;
                 mtl4_rt_size_off += batch_n * 8ull;
                 u64 sz_gpu = mtl4_rt_size_buf.gpuAddress;
@@ -2563,9 +2614,16 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     [ce4 writeCompactedAccelerationStructureSize:OBJ(bo[0])
                                                         toBuffer:MTL4BufferRangeMake(sz_gpu + base_sz_off + bi * 8ull, 8)];
                 }
-                [ce4 barrierAfterEncoderStages:MTLStageAccelerationStructure
-                           beforeEncoderStages:MTLStageBlit
-                             visibilityOptions:MTL4VisibilityOptionDevice];
+                if (rt_sync) {
+                    // The copies out of the staging buffer in an encoder of their own, after the queue's fence.
+                    M4_END_CE4();
+                    M4_PREP_BLIT();
+                    if (!ok) break;
+                } else {
+                    [ce4 barrierAfterEncoderStages:MTLStageAccelerationStructure
+                               beforeEncoderStages:MTLStageBlit
+                                 visibilityOptions:MTL4VisibilityOptionDevice];
+                }
                 for (u64 bi = 0; bi < batch_n; bi++) {
                     const u64 *bo = w + at + bi * 4ull + 1;
                     __unsafe_unretained id<MTLBuffer> db = OBJ(bo[1]);
@@ -2581,6 +2639,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     ce4_stages_dirty |= MTLStageBlit;
                 }
                 at += (batch_n - 1ull) * 4ull;
+                M4_RT_SYNC_END();
                 break;
             }
             case K_RT_VIEW: {
@@ -3638,6 +3697,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 ok = 0;
             }
             if (!ok) break;
+            prev_kind = kind;
             at += len;
         }
 
@@ -3764,6 +3824,10 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
 #undef M4_PREP_DISPATCH
 #undef M4_PREP_BLIT
 #undef M4_PREP_ACCEL
+#undef M4_IS_RT_OP
+#undef M4_RT_SYNC_BEGIN
+#undef M4_RT_SYNC_BAR
+#undef M4_RT_SYNC_END
 #undef M4_BLIT_BARRIER
 #undef M4_GT_OWN
 #undef M4_GT_OWNED

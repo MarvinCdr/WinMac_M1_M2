@@ -143,6 +143,39 @@ static int mtl4_clamp_barrier_on(void)
     return on;
 }
 
+// WINMAC_MTL4_RT_SYNC (off unless set): the ray-structure commands (builds, refits, copies, compacted sizes) of the
+// Metal 4 queue go into compute encoders of their own, as the Metal 3 queue puts them into structure encoders: the
+// encoder before a run of them ends and the run's own ends after it, each ordered by the queue's fence on every stage.
+// 2: also a full barrier with device visibility before each such command inside the run. For hardware rays seeing
+// the sky through indoor walls by day, which the Metal 3 queue does not show.
+static int mtl4_rt_sync_mode(void)
+{
+    static int n = -1;
+    if (n < 0) {
+        const char *e = getenv("WINMAC_MTL4_RT_SYNC");
+        n = (e && e[0]) ? atoi(e) : 0;
+        if (n < 0 || n > 2) n = 1;
+        if (n) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_SYNC=%d: ray-structure commands in encoders of their own%s\n",
+                       n, n == 2 ? ", a full barrier before each" : "");
+    }
+    return n;
+}
+
+// WINMAC_MTL4_RT_SIZE_DIRECT=1 (off unless set): a compacted size is written by the structure command straight into
+// its 8-byte slot (crates/winmac-gpu/src/metal/rt.rs takes 8-byte slots under the same switch), in place of a private
+// staging buffer and a 4-byte blit. Under the Metal 4 queue the title never made a compacting copy in any log; under
+// the Metal 3 queue it made thousands.
+static int mtl4_rt_size_direct_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("WINMAC_MTL4_RT_SIZE_DIRECT");
+        on = (e && strcmp(e, "1") == 0) ? 1 : 0;
+        if (on) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_SIZE_DIRECT=1: compacted sizes written straight into their slots\n");
+    }
+    return on;
+}
+
 static int mtl4_rt_split_n(void)
 {
     static int n = -1;
