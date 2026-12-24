@@ -268,6 +268,8 @@ pub(crate) struct Mac {
     /// A mesh program as a compute program that writes its vertices and
     /// indices to a scratch ring (`emit::Options::mesh_pull`).
     pub mesh_pull: bool,
+    /// And one with clip distances too (`emit::Options::mesh_pull_clip`).
+    pub mesh_pull_clip: bool,
     /// A wave64 compute program of more than 32 threads that loads a UAV
     /// after a UAV store with no barrier between gets group barriers where
     /// every lane of the group runs together ([`super::uav_order`],

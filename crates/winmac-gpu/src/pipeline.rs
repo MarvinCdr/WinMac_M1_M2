@@ -298,7 +298,7 @@ impl Shader {
                     let keep = keep
                         || (mesh_pull()
                             && self.stage == "mesh"
-                            && done.0.as_ref().is_ok_and(|t| winmac_shader::emit::mesh_pullable(&t.host.dxil)));
+                            && done.0.as_ref().is_ok_and(|t| winmac_shader::emit::mesh_pullable_with(&t.host.dxil, pull_more().0)));
                     // mac (`WINMAC_METAL_RECT_VERTEX`): and a vertex shader's, which may be one of rectangle
                     // lists ([`Shader::translate_rectangles`]).
                     let keep = keep || (self.stage == "vertex" && crate::mac_switches::rect_vertex() && done.0.is_ok());
@@ -931,6 +931,25 @@ pub(crate) fn metal_pipeline<'a>(this: This) -> Option<&'a metal::MetalPipeline>
 /// passes with colour targets draw to. Both command queues (the bridge's
 /// Metal 3 submit and mtl4-cmd-submit.h).
 #[cfg(windows)]
+pub(crate) fn pull_more() -> (bool, bool) {
+    static MORE: OnceLock<(bool, bool)> = OnceLock::new();
+    *MORE.get_or_init(|| {
+        let list = std::env::var("WINMAC_METAL_MESH_PULL_MORE").unwrap_or_default();
+        let has = |name: &str| list.split(',').any(|n| n.trim() == name);
+        let more = (has("clip"), has("linked"));
+        if (more.0 || more.1) && mesh_pull() {
+            tracing::info!(clip = more.0, linked = more.1, "WINMAC_METAL_MESH_PULL_MORE: mesh programs with clip distances and pipelines of linked pairs get pull variants too");
+        }
+        more
+    })
+}
+
+/// `WINMAC_METAL_MESH_PULL_MORE=<clip,linked>` (with `WINMAC_METAL_MESH_PULL=1`; off by default; from ZverDVD's
+/// `VICTORY_METAL_MESH_PULL_MORE`, GPL-3.0): the mesh pipelines that have no pull variant for want of the code, not
+/// by their nature, get one. `clip`: a mesh program with clip distances
+/// (`winmac_shader::emit::Options::mesh_pull_clip`). `linked`: a pipeline of a linked pair
+/// (`metal::PullPipeline::new`). ZverDVD M1 Max: un-pulled draws 144 -> 0, frame 59.3 -> 57.2 ms (one run).
+#[cfg(windows)]
 pub(crate) fn mesh_pull() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -1001,7 +1020,11 @@ pub(crate) fn translate_pull(ms: &Shader) -> Option<Arc<Pulled>> {
         return hit.clone();
     }
     let base = ms.translated()?;
-    let result = if !winmac_shader::emit::mesh_pullable(&base.host.dxil) {
+    // `WINMAC_METAL_MESH_PULL_MORE=clip`: a program with clip distances only with the switch, and only such a
+    // program is translated with the option (the others' forms and cache places stay).
+    let plain = winmac_shader::emit::mesh_pullable(&base.host.dxil);
+    let clip = !plain && pull_more().0 && winmac_shader::emit::mesh_pullable_with(&base.host.dxil, true);
+    let result = if !plain && !clip {
         None
     } else {
         let mut container = ms.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1016,6 +1039,7 @@ pub(crate) fn translate_pull(ms: &Shader) -> Option<Arc<Pulled>> {
             .or_else(|| lighting_options(ms.stage, &ms.hash))
             .unwrap_or_else(crate::shader_cache::runtime_options);
         options.mesh_pull = true;
+        options.mesh_pull_clip = clip;
         if container.is_empty() {
             tracing::info!(mesh = %ms.hash, "mesh pull: the container is gone; no pull variant");
             None

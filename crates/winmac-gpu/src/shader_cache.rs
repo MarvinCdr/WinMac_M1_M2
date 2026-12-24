@@ -684,6 +684,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And a mesh program's compute form with clip distances (`WINMAC_METAL_MESH_PULL_MORE=clip`); else nothing.
+    let key = if options.mesh_pull && options.mesh_pull_clip {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"mesh pull clip 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the exact zero sign for its readers under fast min/max (`WINMAC_MINMAX_ZERO_SIGN`); off, nothing.
     let key = if options.minmax_zero_sign && options.fast_minmax {
         let mut h = blake3::Hasher::new();
@@ -937,6 +946,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         // Only for a mesh pipeline's pull variant, which asks for it
         // (`crate::pipeline::translate_pull`).
         mesh_pull: false,
+        mesh_pull_clip: false,
         // Only for a vertex program's second translation, which asks for it
         // (`crate::pipeline::Shader::translate_rectangles`).
         rect_vertices: false,

@@ -820,7 +820,7 @@ impl Lower<'_> {
             // primitive starts culled in the scratch ring (the draw takes
             // every thread's of every group). (No `WINMAC_MESH_EXACT` plan is
             // made for such a program: `Lower::lower` leaves it out.)
-            if let Some(why) = pull_refused(&self.s.outputs, &self.s.prims) {
+            if let Some(why) = pull_refused(&self.s.outputs, &self.s.prims, self.x.mac.mesh_pull_clip) {
                 return Err(why);
             }
             // (A lane writes only its own vertex and primitive, slot `thread`,
@@ -1017,15 +1017,21 @@ pub(crate) fn pull_places(outputs: &[SigElement]) -> (Vec<Option<u32>>, u32) {
 
 /// Mac (`Mac::mesh_pull`): why a mesh program with these outputs has no
 /// compute form, if it has none.
-pub(crate) fn pull_refused(outputs: &[SigElement], prims: &[SigElement]) -> Option<&'static str> {
+/// With `clip` (`Mac::mesh_pull_clip`) clip distances (6) are no reason: they are elements of the vertex like
+/// the others, in their place in the ring, and the vertex program declares them as the mesh program does.
+pub(crate) fn pull_refused(outputs: &[SigElement], prims: &[SigElement], clip: bool) -> Option<&'static str> {
     if !prims.is_empty() {
         return Some("mesh pull: per-primitive outputs");
     }
     if !outputs.iter().any(|e| e.kind == 3 && e.row.is_some()) {
         return Some("mesh pull: no position");
     }
-    if outputs.iter().any(|e| !matches!(e.kind, 0 | 3)) {
-        return Some("mesh pull: a system value besides the position (clip distances and the like)");
+    if outputs.iter().any(|e| !(matches!(e.kind, 0 | 3) || (clip && e.kind == 6))) {
+        return Some(if clip {
+            "mesh pull: a system value besides the position and clip distances"
+        } else {
+            "mesh pull: a system value besides the position (clip distances and the like)"
+        });
     }
     None
 }
@@ -1151,6 +1157,26 @@ mod tests {
             usage: (1 << cols) - 1,
             half: false,
         }
+    }
+
+    /// `Mac::mesh_pull_clip` (`WINMAC_METAL_MESH_PULL_MORE=clip`): clip distances (6) are taken in the ring like
+    /// any element; cull distances and other system values, per-primitive outputs and no position are refused as
+    /// before.
+    #[test]
+    fn clip_distances_are_pulled_only_with_the_switch() {
+        let clipped = [element("SV_Position", 0, 3, 9, 0, 0, 4), element("SV_ClipDistance", 0, 6, 9, 1, 0, 3), element("TEXCOORD", 0, 0, 9, 2, 0, 2)];
+        assert!(pull_refused(&clipped, &[], false).is_some());
+        assert!(pull_refused(&clipped, &[], true).is_none());
+        assert_eq!(pull_places(&clipped), (vec![Some(0), Some(16), Some(28)], 36));
+        for system in [4, 5, 7] {
+            assert!(pull_refused(&[clipped[0].clone(), element("X", 0, system, 9, 1, 0, 1)], &[], true).is_some(), "{system}");
+        }
+        assert!(pull_refused(&clipped, &[element("P", 0, 0, 9, 0, 0, 1)], true).is_some());
+        assert!(pull_refused(&clipped[1..], &[], true).is_some());
+        let vertex = pull_vertex_program(&clipped);
+        let c = crate::dxbc::Container::parse(&vertex).unwrap();
+        let declared = crate::emit::signature(c.part(crate::dxbc::FourCC::OSG1).unwrap().data).unwrap();
+        assert_eq!(declared.iter().map(|e| e.kind).collect::<Vec<_>>(), [3, 6, 0], "the distances stay a system value");
     }
 
     /// A row shared by `xyz` and `w` elements becomes one `float4` named by

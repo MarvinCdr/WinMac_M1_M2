@@ -1077,6 +1077,11 @@ pub struct Options {
     /// outputs or system values besides the position (clip distances and
     /// the like) are refused. The shader cache keys on it.
     pub mesh_pull: bool,
+    /// Mac (`WINMAC_METAL_MESH_PULL_MORE=clip`; from ZverDVD's `VICTORY_METAL_MESH_PULL_MORE`, GPL-3.0), with
+    /// `mesh_pull`: a mesh program with clip distances has a compute form too; the distances are elements of the
+    /// vertex like the others, and the vertex program declares them as the mesh program does, so the rasteriser
+    /// clips by them as before. The shader cache keys on it.
+    pub mesh_pull_clip: bool,
     /// `WINMAC_METAL_RECT_VERTEX=1` (mac; from ZverDVD's `VICTORY_METAL_RECT_VERTEX`):
     /// a vertex program of rectangle lists makes the six vertices of each
     /// rectangle's two triangles itself (`bitcode::rect_vertices`), for a draw
@@ -1327,6 +1332,11 @@ pub fn pull_parts(dxil: &[u8]) -> Option<(u32, Vec<u8>, Vec<u8>)> {
 /// outputs a compute form takes: a position, elements without a system
 /// value, nothing per primitive.
 pub fn mesh_pullable(dxil: &[u8]) -> bool {
+    mesh_pullable_with(dxil, false)
+}
+
+/// [`mesh_pullable`], with `clip` ([`Options::mesh_pull_clip`]) also for a program with clip distances.
+pub fn mesh_pullable_with(dxil: &[u8], clip: bool) -> bool {
     let Ok(c) = Container::parse(dxil) else { return false };
     let elements = |fourcc| -> Option<Vec<container::SigElement>> {
         match c.part(fourcc) {
@@ -1335,7 +1345,7 @@ pub fn mesh_pullable(dxil: &[u8]) -> bool {
         }
     };
     mesh_outputs(dxil).is_some()
-        && matches!((elements(FourCC::OSG1), elements(FourCC::PSG1)), (Some(o), Some(p)) if lower::mesh::pull_refused(&o, &p).is_none())
+        && matches!((elements(FourCC::OSG1), elements(FourCC::PSG1)), (Some(o), Some(p)) if lower::mesh::pull_refused(&o, &p, clip).is_none())
 }
 
 struct Prepared<'a> {
@@ -1926,6 +1936,7 @@ fn emit_form_with(
             // same ones, which only the exact division promises.)
             rcp_fast: options.rcp_fast && matches!(native.stage, HwStage::Cs | HwStage::Ps),
             mesh_pull: options.mesh_pull,
+            mesh_pull_clip: options.mesh_pull && options.mesh_pull_clip,
             halves_order: options.halves_order,
             fast_math: options.fast_math,
             fast_first: options.halves_fast_first,

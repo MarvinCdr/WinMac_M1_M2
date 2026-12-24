@@ -957,6 +957,31 @@ impl MetalPipeline {
     }
 }
 
+/// `WINMAC_METAL_MESH_PULL_MORE=linked` (from ZverDVD, GPL-3.0): the pixel shader of `shaders` (the title's own,
+/// translated on its own; `Some(None)` for a pipeline without one) where it can take the place of the linked pair's
+/// in the pull variant of `base`; `None` where it cannot. A pair is linked only to bring the mesh program's outputs
+/// under Metal's limit on a mesh stage's; a pull variant has no mesh stage, and its vertex program declares the
+/// title's mesh outputs as they are, which is what the title's own pixel program reads. The draw binds the pixel
+/// stage as the pipeline has it, so the stand-in must bind alike: the same layout from the title's two programs as
+/// the pair gave, and the same bindings in the pixel program itself.
+fn unlinked_pixel<'a>(shaders: &'a [Arc<Shader>], ms: &Arc<Shader>, base: &MetalPipeline) -> Option<Option<&'a Arc<Shader>>> {
+    let ps = shaders.iter().find(|s| s.stage == "pixel");
+    let theirs = base.stages.iter().find(|(_, v)| *v == Visibility::Pixel).map(|(s, _)| s);
+    let mut hosts = vec![(&ms.translated()?.host, Visibility::Mesh)];
+    match (ps, theirs) {
+        (Some(ps), Some(theirs)) => {
+            let own = &ps.translated()?.host;
+            if !binds_alike(own, &theirs.translated()?.host) {
+                return None;
+            }
+            hosts.push((own, Visibility::Pixel));
+        }
+        (None, None) => {}
+        _ => return None,
+    }
+    (layout(&hosts, false, true) == base.layout).then_some(ps)
+}
+
 /// `WINMAC_METAL_RECT_VERTEX`: whether two translations of one program take the same arguments.
 fn binds_alike(a: &winmac_shader::emit::HostShader, b: &winmac_shader::emit::HostShader) -> bool {
     a.user_data == b.user_data
@@ -1020,9 +1045,15 @@ impl PullPipeline {
             return None;
         }
         let ms = shaders.iter().find(|s| s.stage == "mesh")?;
-        if !base.stages.first().is_some_and(|(s, _)| Arc::ptr_eq(s, ms)) {
+        // `WINMAC_METAL_MESH_PULL_MORE=linked`: a pipeline of a linked pair gets a variant of the title's two
+        // programs as each is translated on its own ([`unlinked_pixel`]); not one with a replaced program.
+        let own_pixel = if base.stages.first().is_some_and(|(s, _)| Arc::ptr_eq(s, ms)) {
+            None
+        } else if super::pull_more().1 && shaders.iter().all(|s| super::replaced(s).is_none()) {
+            Some(unlinked_pixel(shaders, ms, base)?)
+        } else {
             return None;
-        }
+        };
         let src = base.variant_src.as_ref().filter(|s| s.glass.is_none() && s.geometry.is_none())?;
         let pulled = super::translate_pull(ms)?;
         let pull = pulled.compute.clone();
@@ -1096,8 +1127,16 @@ impl PullPipeline {
             heap_ray_queries: false,
             heap_only_rtas: false,
         };
-        // The title pipeline's pixel program, with its root signature, as that pipeline has it.
-        let fragment = (src.containers.len() > 1).then(|| src.containers[1].as_slice());
+        // The title pipeline's pixel program, with its root signature, as that pipeline has it; of a linked pair,
+        // the title's own with the pipeline's root signature (the two bind alike: `unlinked_pixel`).
+        let own_fragment = match own_pixel {
+            Some(Some(ps)) => Some(with_root_signature(&ps.translated()?.host.dxil, &base.layout.root.for_stage(Visibility::Pixel).serialize()).ok()?),
+            _ => None,
+        };
+        let fragment = match own_pixel {
+            Some(_) => own_fragment.as_deref(),
+            None => (src.containers.len() > 1).then(|| src.containers[1].as_slice()),
+        };
         // Triangles, whatever the mesh pipeline's state names.
         let targets = RenderTargets { topology: 3, ..src.targets };
         // The vertex program binds the ring alone.
