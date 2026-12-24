@@ -439,7 +439,7 @@ impl<'a> Need<'a> {
     /// does under `mine`.
     fn inside(&self, i: u32, operand: usize, mine: &[Lit]) -> Vec<Lit> {
         let through = match &self.m.insts[i as usize].op {
-            Op::Bin(Bin::UDiv | Bin::SDiv | Bin::URem, ..) => operand == 0 || !self.m.is_int(i),
+            Op::Bin(Bin::UDiv | Bin::SDiv | Bin::DivArcp | Bin::URem, ..) => operand == 0 || !self.m.is_int(i),
             Op::Bin(..) | Op::Cast(..) | Op::Cmp(..) | Op::Extract(..) => true,
             Op::Call(f, args) => {
                 arithmetic(&self.m.funcs[*f as usize].name)

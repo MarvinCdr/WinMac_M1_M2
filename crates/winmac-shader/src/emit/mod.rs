@@ -1049,6 +1049,11 @@ pub struct Options {
     /// left out, the bridge's `WINMAC_NAN_BITS`). Off: float compares, as
     /// before. The shader cache keys on it. Mac.
     pub nan_bits: bool,
+    /// The title's reciprocals (`v_rcp_f32`) as divisions marked `arcp`, so the
+    /// host may use its own fast reciprocal (from ZverDVD's `VICTORY_RCP_FAST`).
+    /// Compute and pixel programs only: positions stay exact. The shader cache
+    /// keys on it. Mac.
+    pub rcp_fast: bool,
     /// A wave64 compute program of more than 32 threads, on a host of
     /// 32-lane waves, that loads a UAV (or runs an atomic on one) after a
     /// UAV store with no group barrier between, which the console wave's
@@ -1849,6 +1854,9 @@ fn emit_form_with(
             atomic_native: options.atomic_native,
             ray_strict: options.ray_strict,
             nan_bits: options.nan_bits,
+            // (Not where positions are made: two passes' programs must give the
+            // same ones, which only the exact division promises.)
+            rcp_fast: options.rcp_fast && matches!(native.stage, HwStage::Cs | HwStage::Ps),
             halves_order: options.halves_order,
             fast_math: options.fast_math,
             fast_first: options.halves_fast_first,

@@ -360,7 +360,7 @@ impl Module {
             return None;
         }
         match &self.insts[id as usize].op {
-            Op::Bin(Bin::SDiv | Bin::UDiv | Bin::URem, ..) => Some((2, false, false)),
+            Op::Bin(Bin::SDiv | Bin::DivArcp | Bin::UDiv | Bin::URem, ..) => Some((2, false, false)),
             Op::Bin(..) | Op::Cast(..) | Op::Cmp(..) | Op::Extract(..) | Op::Select(..) => {
                 Some((1, false, false))
             }

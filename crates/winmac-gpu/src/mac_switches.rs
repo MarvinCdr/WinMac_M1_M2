@@ -446,6 +446,35 @@ pub(crate) fn ray_strict() -> bool {
     })
 }
 
+/// Whether the title's reciprocals may use the host's own (`winmac_shader::emit::Options::rcp_fast`):
+/// only with `WINMAC_RCP_FAST=1`. From ZverDVD (`VICTORY_RCP_FAST`, GPU -1.0 to -1.5 ms on an M1 Max,
+/// no visible change). It changes translations.
+pub(crate) fn rcp_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_RCP_FAST").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_RCP_FAST=1: reciprocals in compute and pixel programs may use the host's own");
+        }
+        on
+    })
+}
+
+/// The programs (the title's hashes) that keep exact reciprocals with `WINMAC_RCP_FAST=1`: with the
+/// host's own they spill more. ZverDVD's list (made 17 Dec 2026 on an M1 Max from the spill bytes of
+/// both translations); shortcut: not remade on the M2 Pro, redo it if spills show up. Sorted, one a line.
+const RCP_EXACT: &str = include_str!("metal/rcp_exact.txt");
+
+/// Whether the program in `container` keeps exact reciprocals (asked only with the switch on).
+pub(crate) fn rcp_exact_for(container: &[u8]) -> bool {
+    rcp_fast() && rcp_exact(&blake3::hash(container).to_hex()[..16])
+}
+
+fn rcp_exact(hash: &str) -> bool {
+    static LIST: OnceLock<Vec<&str>> = OnceLock::new();
+    LIST.get_or_init(|| RCP_EXACT.lines().collect()).binary_search(&hash).is_ok()
+}
+
 /// Whether NaN tests are made on a float's bits (`winmac_shader::emit::Options::nan_bits`): only with
 /// `WINMAC_NAN_BITS=1`. The Metal bridge reads the same variable and then leaves the shader converter's
 /// compatibility flag 0x200 out, so the converter optimises on the assumption of no NaNs or infinities while
@@ -1287,6 +1316,17 @@ fn shader_clean_passes(on: Option<&str>, passes: Option<&str>) -> u32 {
         None => v.parse().ok(),
     });
     mask.map_or(all, |m: u32| m & all)
+}
+
+#[cfg(test)]
+mod rcp_exact_tests {
+    #[test]
+    fn the_exact_list_is_sorted_and_found() {
+        let list: Vec<&str> = super::RCP_EXACT.lines().collect();
+        assert!(list.windows(2).all(|w| w[0] < w[1]) && list.iter().all(|h| h.len() == 16));
+        assert!(super::rcp_exact(list[0]) && super::rcp_exact(list[list.len() - 1]));
+        assert!(!super::rcp_exact("") && !super::rcp_exact("zzzzzzzzzzzzzzzz"));
+    }
 }
 
 #[cfg(test)]

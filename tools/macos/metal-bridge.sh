@@ -5472,6 +5472,79 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
     return pass < 8 ? made[pass] : nil;
 }
 
+// WINMAC_METAL_COPIES_IN_COMPUTE=1 (off by default; from ZverDVD's VICTORY_METAL_COPIES_IN_COMPUTE, -0.46 ms of
+// encoder gaps on an M1 Max): a run of buffer to buffer copies beside compute work (an open compute encoder, or a
+// dispatch next after them) is made by a kernel of ours in that encoder, not in a blit encoder between two others.
+// Only copies of whole 4-byte words, 1 MiB at most each, with nothing but barriers between. In blit order: a memory
+// barrier before the run and after it, the title's own between two, and one where a copy touches what an earlier
+// one of the run wrote or read.
+static const char *const COPY_WORDS_SOURCE =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "kernel void copy_words(device const uint *from [[buffer(0)]], device uint *to [[buffer(1)]], constant uint &n [[buffer(2)]],\n"
+    "                       uint i [[thread_position_in_grid]]) { if (i < n) to[i] = from[i]; }\n";
+static id<MTLComputePipelineState> copy_words_pipeline(void)
+{
+    static int made = -1;
+    static id<MTLComputePipelineState> pipeline;
+    if (made < 0) {
+        const char *v = getenv("WINMAC_METAL_COPIES_IN_COMPUTE");
+        made = 0;
+        if (v && strcmp(v, "1") == 0) {
+            NSError *e = nil;
+            id<MTLLibrary> lib = [device newLibraryWithSource:@(COPY_WORDS_SOURCE) options:nil error:&e];
+            id<MTLFunction> f = [lib newFunctionWithName:@"copy_words"];
+            if (f) pipeline = [device newComputePipelineStateWithFunction:f error:&e];
+            made = pipeline != nil;
+            fprintf(stderr, "winmac_metal: WINMAC_METAL_COPIES_IN_COMPUTE=1: buffer copies beside compute work are made in its encoder%s%s\n",
+                    made ? "" : ": NOT MADE: ", made ? "" : (e.localizedDescription.UTF8String ?: "?"));
+        }
+    }
+    return pipeline;
+}
+// The K_COPYs from word `at` with only barriers between: how many, if a kernel may make them all (else 0), the word
+// after the last of them, and whether a dispatch of the title's comes next.
+static u64 copy_words_run(const u64 *w, u64 words, u64 at, u64 *end, int *dispatch)
+{
+    u64 n = 0;
+    int plain = 1;
+    *end = at;
+    *dispatch = 0;
+    while (at < words) {
+        const u64 h = w[at], k = h & 0xffff, l = (h >> 16) & 0xffff;
+        if (!l || at + l > words) break;
+        if (k == K_COPY && l == 6) {
+            const u64 *o = w + at + 1;
+            plain &= !((o[1] | o[3] | o[4]) & 3) && o[4] && o[4] <= 1 << 20;
+            n++;
+            *end = at + l;
+        } else if (k != K_BARRIER) {
+            *dispatch = k == K_DISPATCH || (k == K_INDIRECT && l == 17 && w[at + 1] == 2);
+            break;
+        }
+        at += l;
+    }
+    return plain ? n : 0;
+}
+static _Atomic u64 copies_in_compute; // copies a kernel made (WINMAC_METAL_COPIES_IN_COMPUTE)
+
+// WINMAC_METAL_TILE16=<pixels> (off by default; from ZverDVD's VICTORY_METAL_TILE16; =1: 65536): a render pass whose
+// area is at most that many pixels gets 16x16 tiles in place of the driver's 32x32. A tile is one GPU core's: a small
+// target has fewer tiles than the GPU has cores (the M2 Pro has 19), so smaller tiles keep more cores busy. ZverDVD
+// measured on an M1 Max: 40x23 0.632 -> 0.333 ms, 120x68 0.644 -> 0.179, 640x360 0.888 -> 0.807, 1280x720 unchanged.
+static u64 tile16_max(void)
+{
+    static long long v = -1;
+    if (v < 0) {
+        const char *e = getenv("WINMAC_METAL_TILE16");
+        v = e ? atoll(e) : 0;
+        if (v == 1) v = 65536;
+        if (v < 0) v = 0;
+        if (v) fprintf(stderr, "winmac_metal: WINMAC_METAL_TILE16=%lld: render passes of at most that many pixels take 16x16 tiles\n", v);
+    }
+    return (u64)v;
+}
+
 static id<MTLComputePipelineState> clamp_batch_pipeline(void)
 {
     static id<MTLComputePipelineState> made;
@@ -7514,6 +7587,51 @@ static NTSTATUS submit(void *p)
             case K_COPY:
                 if (profile_cpu) atomic_fetch_add(&cmd_copy, 1);
                 if (len != 6) { ok = 0; break; }
+                // WINMAC_METAL_COPIES_IN_COMPUTE: the whole run of copies from here in the compute encoder.
+                if (copy_words_pipeline()) {
+                    u64 end = at;
+                    int dispatch = 0;
+                    const u64 run = copy_words_run(w, a->words, at, &end, &dispatch);
+                    if (run && (compute || dispatch)) {
+                        want_conc = compute ? compute_conc : 0;
+                        COMPUTE
+                        if (compute_dirty || compute_need_barrier)
+                            [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+                        [compute setComputePipelineState:copy_words_pipeline()];
+                        RESET_COMPUTE_CACHE();
+                        u64 since = at; // the first copy no barrier has followed
+                        for (u64 c = at; c < end; c += (w[c] >> 16) & 0xffff) {
+                            if ((w[c] & 0xffff) != K_COPY) {
+                                // The title's own barrier between two copies stays one (several in a row: one).
+                                if (since < c) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                                since = c + ((w[c] >> 16) & 0xffff);
+                                continue;
+                            }
+                            const u64 *q = w + c + 1;
+                            FP_COUNT(q[2] | 1);
+                            int meets = 0;
+                            for (u64 d = since; d < c && !meets; d += (w[d] >> 16) & 0xffff) {
+                                if ((w[d] & 0xffff) != K_COPY) continue;
+                                const u64 *e = w + d + 1;
+                                #define COPY_MEETS(b1_, o1_, b2_, o2_) ((b1_) == (b2_) && (o1_) < (o2_) + e[4] && (o2_) < (o1_) + q[4])
+                                meets = COPY_MEETS(q[0], q[1], e[2], e[3]) || COPY_MEETS(q[2], q[3], e[2], e[3]) || COPY_MEETS(q[2], q[3], e[0], e[1]);
+                                #undef COPY_MEETS
+                            }
+                            if (meets) { [compute memoryBarrierWithScope:MTLBarrierScopeBuffers]; since = c; }
+                            const uint32_t n = (uint32_t)(q[4] / 4);
+                            [compute setBuffer:OBJ(q[0]) offset:q[1] atIndex:0];
+                            [compute setBuffer:OBJ(q[2]) offset:q[3] atIndex:1];
+                            [compute setBytes:&n length:sizeof n atIndex:2];
+                            [compute dispatchThreadgroups:MTLSizeMake((n + 63) / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                        }
+                        [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+                        compute_dirty = 0;
+                        compute_need_barrier = 0;
+                        atomic_fetch_add(&copies_in_compute, run);
+                        len = end - at; // (what the loop goes on by)
+                        break;
+                    }
+                }
                 FP_COUNT(o[2] | 1);
                 BLIT
                 gt_pre[0]++; gt_pre_bytes += o[4];
@@ -7851,6 +7969,8 @@ static NTSTATUS submit(void *p)
                 pass.renderTargetWidth = o[48];
                 pass.renderTargetHeight = o[49];
                 pass.defaultRasterSampleCount = o[50] ? o[50] : 1;
+                // WINMAC_METAL_TILE16: a small pass's tiles.
+                if (tile16_max() && o[48] * o[49] <= tile16_max()) { pass.tileWidth = 16; pass.tileHeight = 16; }
                 if (o[51] > 1) pass.renderTargetArrayLength = o[51];
                 if (gt_sb && gt_n < GT_MAX) {
                     pass.sampleBufferAttachments[0].sampleBuffer = gt_sb;

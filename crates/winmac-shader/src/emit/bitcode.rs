@@ -90,6 +90,9 @@ pub(crate) enum Bin {
     And = 10,
     Or = 11,
     Xor = 12,
+    /// A float division whose result may use the host's reciprocal (`fdiv arcp`): written as
+    /// `SDiv` with the allow-reciprocal fast-math flag (`Mac::rcp_fast`). Not an LLVM opcode.
+    DivArcp = 20,
 }
 
 /// `atomicrmw` operations.
@@ -1141,7 +1144,7 @@ impl Module {
                         };
                         return Self::slot_join(&[go(*x)?], &[op::CONST, amount, code]);
                     }
-                    Bin::UDiv | Bin::SDiv | Bin::URem => return None,
+                    Bin::UDiv | Bin::SDiv | Bin::DivArcp | Bin::URem => return None,
                 };
                 Self::slot_join(&[go(*x)?, go(*y)?], &[code])
             }
@@ -1342,7 +1345,7 @@ impl Module {
                             Bin::And => a & b,
                             Bin::Or => a | b,
                             Bin::Xor => a ^ b,
-                            Bin::UDiv | Bin::SDiv | Bin::URem => return None,
+                            Bin::UDiv | Bin::SDiv | Bin::DivArcp | Bin::URem => return None,
                         };
                         (n == 32 || matches!(op, Bin::And | Bin::Or | Bin::Xor)).then_some(x)
                     })(),
@@ -1921,6 +1924,10 @@ impl Module {
                     u64::from(inst_id - a)
                 };
                 match &inst.op {
+                    // `fdiv arcp`: SDiv's code with the allow-reciprocal flag (bit 4).
+                    Op::Bin(Bin::DivArcp, a, b) => {
+                        w.record(2, &[rel(*a), rel(*b), Bin::SDiv as u64, self.fast_math_flags | 1 << 4]);
+                    }
                     Op::Bin(op, a, b) => {
                         let is_fp = matches!(self.types[inst.ty.0 as usize], TypeDef::Float | TypeDef::Half);
                         if is_fp && self.fast_math_flags != 0 {

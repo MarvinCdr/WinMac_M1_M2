@@ -138,7 +138,20 @@ let advancedGraphics = [
     Option("GXML_volumetricsRaymarchResolutionUnclamped", "Fine volumetric fog", "false:Off (game)|true:On", "Finer fog and light shafts. Costs GPU time."),
     Option("GXML_rtDynamicShadows", "Ray-traced dynamic shadows", "true:On (game)|false:Off", "Only matters with hardware rays."),
 ]
-private let commonOptions = quick + display + world + screenEffects + advancedGraphics + inputOptions + memoryOptions
+// Local add-on: speed-ups ported from ZverDVD (Animacustoms/ZverDVD_M1_Max, GPL-3.0), all off unless turned on here.
+let zverdvdOptions = [
+    Option("RCP_FAST", "Fast reciprocals", "1:On|0:Off",
+           "Compute and pixel shaders use the GPU's own reciprocal (positions stay exact). ZverDVD: GPU −1.0 to −1.5 ms, no visible change. Translates shaders again once."),
+    Option("METAL_COPIES_IN_COMPUTE", "Copies in compute", "1:On|0:Off",
+           "Small buffer copies next to compute work run inside it, with no blit encoder between. ZverDVD: −0.46 ms of encoder gaps."),
+    Option("METAL_TILE16", "Small tiles for small passes", "1:Up to 65,536 pixels|32768:Up to 32,768 pixels|16384:Up to 16,384 pixels",
+           "Small render targets use 16 × 16 tiles so more GPU cores work on them. ZverDVD: up to −0.4 ms a small pass on an M1 Max; the M2 Pro has 19 GPU cores, so the best limit may be lower."),
+    Option("METAL_DETILE_BYTES", "Even texture work across threads", "1:On|0:Off",
+           "Texture uploads are shared among threads by the bytes they read, not by texture size, so one big texture does not hold the rest back. Fewer stutters while streaming."),
+    Option("KEPT_MIPS_MB", "Kept texture levels (MB)", "512|1024|1536",
+           "How much already-read texture detail is kept to reuse when you come back to a place. ZverDVD uses 1024 on 32 GB Macs: fewer textures read again. More memory."),
+]
+private let commonOptions = quick + display + world + screenEffects + advancedGraphics + inputOptions + memoryOptions + zverdvdOptions
 let allOptions = commonOptions + compute + hybrid
 
 // Keep the controller page independent of Wine's input and rumble settings.

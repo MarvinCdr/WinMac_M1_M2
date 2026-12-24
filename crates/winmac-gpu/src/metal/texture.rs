@@ -1511,6 +1511,34 @@ struct DirtyWork {
     sum: u64,
 }
 
+/// What a detile job weighs when jobs are shared among threads: its texels, or with `by_bytes`
+/// (`WINMAC_METAL_DETILE_BYTES=1`, from ZverDVD's `VICTORY_METAL_DETILE_FAST`, itself from macbox-gdk 68188b2)
+/// the bytes it has to read: the pages the title wrote for a texture uploaded before, all of it for a first
+/// upload or memory with no write watch. A large texture with one page written weighed as much as one
+/// streamed in whole, and the others piled up beside it.
+fn detile_weight(dw: &DirtyWork, by_bytes: bool) -> u64 {
+    if !by_bytes {
+        return u64::from(dw.tex.width.max(1)) * u64::from(dw.tex.height.max(1)) * u64::from(dw.tex.depth_or_layers.max(1));
+    }
+    if dw.tried && dw.tracked {
+        dw.copy.iter().map(|&(a, b)| b.saturating_sub(a) as u64).sum::<u64>().max(4096)
+    } else {
+        dw.tex.est_bytes.max(4096)
+    }
+}
+
+/// `WINMAC_METAL_DETILE_BYTES=1` (off by default): detile jobs shared among threads by bytes to read.
+fn detile_by_bytes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WINMAC_METAL_DETILE_BYTES").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("WINMAC_METAL_DETILE_BYTES=1: detile jobs shared among threads by the bytes they read");
+        }
+        on
+    })
+}
+
 /// Viewed textures of untracked memory whose checksum is taken in one
 /// frame, in turn.
 const CHECKS_PER_FRAME: usize = 64;
@@ -1799,16 +1827,9 @@ pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
         let workers = work.len().min(rayon::current_num_threads().clamp(2, 8));
         // LPT greedy bin-packing by estimated pixel count so large streamed
         // textures balance across workers instead of stacking on one core.
-        let mut order: Vec<(usize, u64)> = work
-            .iter()
-            .enumerate()
-            .map(|(i, dw)| {
-                let w = u64::from(dw.tex.width.max(1))
-                    * u64::from(dw.tex.height.max(1))
-                    * u64::from(dw.tex.depth_or_layers.max(1));
-                (i, w)
-            })
-            .collect();
+        // (`WINMAC_METAL_DETILE_BYTES=1`: by the bytes to read, [`detile_weight`].)
+        let by_bytes = detile_by_bytes();
+        let mut order: Vec<(usize, u64)> = work.iter().enumerate().map(|(i, dw)| (i, detile_weight(dw, by_bytes))).collect();
         order.sort_unstable_by(|a, b| b.1.cmp(&a.1));
         let mut buckets: Vec<Vec<usize>> = (0..workers).map(|_| Vec::new()).collect();
         let mut loads = vec![0u64; workers];

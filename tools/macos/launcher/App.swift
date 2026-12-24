@@ -28,7 +28,7 @@ struct WinMacApp: App {
 
 enum Page: String, CaseIterable {
     case play = "Play", graphics = "Graphics", controls = "Controls", performance = "Performance"
-    case presets = "Configs"
+    case presets = "Configs", zverdvd = "ZverDVD"
     case system = "System", session = "Session", advanced = "Advanced", support = "Help"
     var icon: String {
         switch self {
@@ -37,6 +37,7 @@ enum Page: String, CaseIterable {
         case .controls: "gamecontroller"
         case .performance: "gauge.with.dots.needle.50percent"
         case .presets: "square.grid.2x2"
+        case .zverdvd: "bolt.fill"
         case .system: "macwindow"
         case .session: "text.alignleft"
         case .advanced: "slider.horizontal.3"
@@ -183,6 +184,11 @@ struct Launcher: View {
                             options(inputOptions.filter { opt in s.settings.active.contains { $0.id == opt.id } })
                         case .performance: options(memoryOptions)
                         case .presets: CommunityPresets(s: s)
+                        case .zverdvd:
+                            heading("Ideas from ZverDVD")
+                            Text("Speed-ups ported from ZverDVD (Animacustoms, GPL-3.0), each off unless you turn it on. The gains are ZverDVD's, measured on an M1 Max: measure on this Mac before keeping one. A change takes effect on the next start; the shader ones translate shaders again once.")
+                                .foregroundStyle(.secondary)
+                            options(zverdvdOptions)
                         case .system: system
                         case .session: session
                         case .advanced: advanced

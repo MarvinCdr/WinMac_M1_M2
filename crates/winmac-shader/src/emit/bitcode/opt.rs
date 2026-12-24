@@ -507,7 +507,7 @@ impl Module {
                                 Bin::Add => Some(x + y),
                                 Bin::Sub => Some(x - y),
                                 Bin::Mul => Some(x * y),
-                                Bin::SDiv if y != 0.0 => Some(x / y),
+                                Bin::SDiv | Bin::DivArcp if y != 0.0 => Some(x / y),
                                 _ => None,
                             };
                             if let Some(r) = r.filter(|v| v.is_finite()) {
@@ -523,7 +523,7 @@ impl Module {
                         Bin::Sub if is_zero(fb) => Some(a),
                         Bin::Mul if is_one(fb) => Some(a),
                         Bin::Mul if is_one(fa) => Some(b),
-                        Bin::SDiv if is_one(fb) => Some(a),
+                        Bin::SDiv | Bin::DivArcp if is_one(fb) => Some(a),
                         _ => None,
                     };
                 }
