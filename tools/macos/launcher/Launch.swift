@@ -142,6 +142,14 @@ let advancedGraphics = [
     Option("GXML_rtDynamicShadows", "Ray-traced dynamic shadows", "true:On (game)|false:Off", "Only matters with hardware rays."),
 ]
 // Local add-on: speed-ups ported from ZverDVD (Animacustoms/ZverDVD_M1_Max, GPL-3.0), all off unless turned on here.
+let rayOptions = [
+    Option("METAL_RT_FAST_TRACE", "Structures for fast tracing", "1:Top levels|2:Top + static bottom levels",
+           "Hardware rays only. Ray structures are built for faster traversal (Metal's prefer-fast-intersection) at the cost of slower builds. Ray programs are about half the GPU time here, so faster traversal can pay. 2 also builds the never-updated bottom levels that way, once. Not measured on any Mac yet.", def: "Off"),
+    Option("METAL_RT_TOP_REFIT", "Update top levels in place", "12:12 in a row|6:6 in a row|24:24 in a row",
+           "Hardware rays only. A top-level structure is updated where it stands instead of built again each frame, at most so many times in a row (the game builds five a frame). WinMac's note: 12 saved 0.8 ms on an M5. Updated structures trace a little slower.", def: "Off"),
+    Option("METAL_RT_SKIP_STATIC_TLAS", "Reuse unchanged top levels", "1:On|0:Off",
+           "Hardware rays only. A top level whose instances did not change is not built again. Measured here 23 Dec: no gain (14.1 vs 16.0 fps, inside the noise).", def: "Off"),
+]
 let zverdvdOptions = [
     Option("SUBRENDER_WORKERS", "Render workers", "6|4|8",
            "Threads that record the game's draw lists. WinMac's default is 8; ZverDVD uses the Mac's performance cores (6 on an M2 Pro), so no recording waits on an efficiency core.", def: "8"),
@@ -188,7 +196,7 @@ let zverdvdOptions = [
     Option("METAL_MESH_PULL_AHEAD", "Mesh compute runs ahead", "1:On|0:Off",
            "With mesh draws as compute: a 1 GB ring instead of 512 MB, so a pass's compute runs beside the pass before it. Unproven in ZverDVD. Does nothing without the option above.", def: "Off"),
 ]
-private let commonOptions = quick + display + world + screenEffects + advancedGraphics + inputOptions + memoryOptions + zverdvdOptions
+private let commonOptions = quick + display + world + screenEffects + advancedGraphics + inputOptions + memoryOptions + zverdvdOptions + rayOptions
 let allOptions = commonOptions + compute + hybrid
 
 // Keep the controller page independent of Wine's input and rumble settings.

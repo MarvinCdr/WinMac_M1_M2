@@ -189,6 +189,10 @@ struct Launcher: View {
                             Text("Speed-ups ported from ZverDVD (Animacustoms, GPL-3.0), each off unless you turn it on. The gains are ZverDVD's, measured on an M1 Max: measure on this Mac before keeping one. A change takes effect on the next start; the shader ones translate shaders again once.")
                                 .foregroundStyle(.secondary)
                             options(zverdvdOptions)
+                            heading("Ray tracing (Hardware rays)")
+                            Text("WinMac's own switches for the ray structures, not shown elsewhere. Each off unless you turn it on; they do nothing with No rays.")
+                                .foregroundStyle(.secondary)
+                            options(rayOptions)
                         case .system: system
                         case .session: session
                         case .advanced: advanced
