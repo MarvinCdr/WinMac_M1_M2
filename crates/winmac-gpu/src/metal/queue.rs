@@ -1368,13 +1368,17 @@ fn upload_viewed() {
     // `WINMAC_METAL_BG_REFRESH=1`: the look begun at the last present, waited for if it still runs. Its uploads go
     // first, before this thread's own look and before the submission; it stands for the frame's whole look.
     let bg_started = std::time::Instant::now();
-    let taken = match super::texture::background::take() {
-        Some((stream, staging)) => {
+    // (`WINMAC_METAL_BG_NO_WAIT=1`: a look left running stands for the frame's whole look all the same; a later
+    // submission takes it.)
+    use super::texture::background::{self, Taken};
+    let taken = match background::take() {
+        Taken::Uploads(stream, staging) => {
             queue_uploads(stream, staging);
             UPLOAD_NS.fetch_add(bg_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
             true
         }
-        None => false,
+        Taken::Running => true,
+        Taken::None => false,
     };
     let full = {
         let mut s = state();
@@ -1403,6 +1407,13 @@ fn upload_viewed() {
     } else {
         super::texture::refresh_untried(frame, &mut uploads)
     };
+    // `WINMAC_METAL_BG_NO_WAIT=1`: a look left running that has ended meanwhile took its pages before this thread's
+    // later look took any of the same textures (`background::wait_if_shared`): its uploads go first.
+    if background::no_wait()
+        && let Some((stream, staging)) = background::take_done()
+    {
+        queue_uploads(stream, staging);
+    }
     // `WINMAC_MIPS_ON_CARD`: the mip handles' uploads, card copies and exchanges, in the order queued; the
     // slots an exchange writes again take their entries late, below.
     let _mips = crate::mips::on().then(|| MIP_WORK.lock().unwrap_or_else(|e| e.into_inner()));

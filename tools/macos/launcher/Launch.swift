@@ -165,6 +165,8 @@ let zverdvdOptions = [
            "Texture uploads are shared among threads by the bytes they read, not by texture size, so one big texture does not hold the rest back. Fewer stutters while streaming.", def: "Off"),
     Option("METAL_BG_REFRESH", "Texture refresh in the background", "1:On|0:Off",
            "The check of which textures changed starts right after each frame is shown, on a thread of its own, instead of holding back the next frame's first GPU work. ZverDVD's biggest stutter fix. A texture the game redraws on the CPU may show one frame later.", def: "Off"),
+    Option("METAL_BG_NO_WAIT", "Don't wait for the texture refresh", "1:On|0:Off",
+           "With Texture refresh in the background on: a submission does not wait for a refresh still running, unless it holds new textures. ZverDVD: submit wait 0.8–1.2 → 0.2 ms a frame. A changed texture may show a frame later.", def: "Off"),
     Option("KEPT_MIPS_MB", "Kept texture levels (MB)", "512|1024|1536",
            "How much already-read texture detail is kept to reuse when you come back to a place. ZverDVD uses 1024 on 32 GB Macs: fewer textures read again. More memory.", def: "512"),
     Option("METAL_STREAM_FAST", "Fast streaming (all parts)", "1:On|0:Off",

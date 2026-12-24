@@ -1598,6 +1598,9 @@ pub(crate) fn refresh_untried(frame: u64, stream: &mut Stream) -> Vec<Staging> {
         std::mem::take(&mut *q)
     };
     unqueued(&todo);
+    // `WINMAC_METAL_BG_NO_WAIT=1`: a background look the submission left running takes its pages first if it goes
+    // through one of these.
+    background::wait_if_shared(&todo);
     let mut work: Vec<DirtyWork> = Vec::new();
     // `WINMAC_METAL_LATE_ENTRIES`: copies queued as stale ([`queue_upload`]) too.
     let late = crate::descriptor::metal::late_entries();
@@ -1852,6 +1855,11 @@ fn refresh_viewed_as(frame: u64, stream: &mut Stream, background: bool) -> Vec<S
     }
     if compact && sweep {
         TRACKERS_SWEPT.store(TRACKERS_TAKEN.load(Ordering::Acquire), Ordering::Relaxed);
+    }
+    // `WINMAC_METAL_BG_NO_WAIT=1`: what a submission needs to know of this look to leave it running, before any
+    // dirty page is taken.
+    if background {
+        background::scanned(&todo);
     }
     // Phase 1 (single-threaded): attach trackers and take dirty pages without
     // spawning a multi-thread convoy on `watch::PROTECT_SYSCALL`. From
@@ -5662,6 +5670,7 @@ mod tests {
             ever_reset_min_mip: AtomicBool::new(false),
             copied_unwatched: AtomicBool::new(false),
             needs_mip_upload: AtomicBool::new(false),
+            queued_untried: AtomicBool::new(false),
             last_clamp: AtomicU8::new(u8::MAX),
             least_clamp: AtomicU8::new(u8::MAX),
             last_view: Default::default(),
@@ -5738,6 +5747,7 @@ mod tests {
             final_gen: AtomicU64::new(0),
             tried: AtomicBool::new(tried),
             needs_mip_upload: AtomicBool::new(false),
+            queued_untried: AtomicBool::new(false),
             last_clamp: AtomicU8::new(u8::MAX),
             least_clamp: AtomicU8::new(u8::MAX),
             last_view: Default::default(),
@@ -6058,6 +6068,124 @@ pub(crate) mod background {
         Done(Stream, Vec<Staging>),
     }
 
+    /// `WINMAC_METAL_BG_NO_WAIT=1` (off by default, with `WINMAC_METAL_BG_REFRESH=1`; from ZverDVD's
+    /// `VICTORY_METAL_BG_NO_WAIT`, GPL-3.0; ZverDVD M1 Max: the submit thread's wait for the look 0.80-1.17 ->
+    /// 0.17-0.19 ms a frame): a submission does not wait for a background look still running when the look holds
+    /// nothing the submission must not go before: uploads of textures uploaded before, whose memory the title wrote
+    /// since. They reach the GPU with a later submission (each takes the look once it is done): such a texture shows
+    /// its new bytes that much later, never anything unwritten. Still waited for, as without the switch: a look that
+    /// goes through a texture never uploaded or waiting for a finer mip, and one that goes through a texture the
+    /// submission's own later look ([`super::refresh_untried`]) is about to upload ([`wait_if_shared`]): two uploads
+    /// of one texture reach the GPU in the order their pages were taken.
+    pub(crate) fn no_wait() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = on() && std::env::var("WINMAC_METAL_BG_NO_WAIT").is_ok_and(|v| v.trim() == "1");
+            if on {
+                tracing::info!(
+                    "WINMAC_METAL_BG_NO_WAIT=1: a submission leaves a running background look to a later one unless the look goes \
+                     through a texture never uploaded, one that waits for a finer mip, or one the submission's own later look uploads"
+                );
+            }
+            on
+        })
+    }
+
+    /// What the running look goes through, told once its walk has ended.
+    struct Scanned {
+        /// A texture never uploaded, or one that waits for a finer mip.
+        must_wait: bool,
+        /// Its textures, by address.
+        textures: std::collections::HashSet<usize>,
+    }
+
+    static SCANNED: Mutex<Option<Scanned>> = Mutex::new(None);
+
+    /// The running look's walk has ended with `todo` to look at.
+    pub(in crate::metal) fn scanned(todo: &[std::sync::Arc<super::MetalTexture>]) {
+        if !no_wait() {
+            return;
+        }
+        let must_wait = todo.iter().any(|t| !t.tried.load(Ordering::Relaxed) || t.needs_mip_upload.load(Ordering::Acquire));
+        let textures = todo.iter().map(|t| std::sync::Arc::as_ptr(t) as usize).collect();
+        *SCANNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Scanned { must_wait, textures });
+        // Under the look's lock, so a submission waiting for the walk is not missed.
+        let _state = look();
+        CHANGED.notify_all();
+    }
+
+    /// What is known of the running look for a submission with the textures `untried` (by address) of its own
+    /// later look.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Verdict {
+        /// Its walk has not ended: nothing is known yet.
+        NotYet,
+        /// It goes through a texture never uploaded or waiting for a finer mip.
+        First,
+        /// It goes through one of `untried`.
+        Shared,
+        /// The submission may go before it.
+        Leave,
+    }
+
+    fn verdict(scanned: Option<&Scanned>, untried: &[usize]) -> Verdict {
+        match scanned {
+            None => Verdict::NotYet,
+            Some(s) if s.must_wait => Verdict::First,
+            Some(s) if untried.iter().any(|t| s.textures.contains(t)) => Verdict::Shared,
+            Some(_) => Verdict::Leave,
+        }
+    }
+
+    fn verdict_now(untried: &[usize]) -> Verdict {
+        verdict(SCANNED.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), untried)
+    }
+
+    /// Before a submission's own later look takes the dirty pages of `todo` ([`super::refresh_untried`]): waits for
+    /// a look the submission left running if it goes through one of them, so that the look's pages are all taken
+    /// first; the caller then queues the look's uploads before its own ([`take_done`]).
+    pub(in crate::metal) fn wait_if_shared(todo: &[std::sync::Arc<super::MetalTexture>]) {
+        if !no_wait() || !PENDING.load(Ordering::Acquire) || todo.is_empty() {
+            return;
+        }
+        let theirs: Vec<usize> = todo.iter().map(|t| std::sync::Arc::as_ptr(t) as usize).collect();
+        let mut state = look();
+        while matches!(*state, Look::Running) {
+            if verdict_now(&theirs) == Verdict::Leave {
+                break;
+            }
+            state = CHANGED.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// What [`take`] found.
+    pub(crate) enum Taken {
+        /// No look: the caller looks itself.
+        None,
+        /// The look's uploads.
+        Uploads(Stream, Vec<Staging>),
+        /// `WINMAC_METAL_BG_NO_WAIT=1`: a look still running that the submission may go before; a later one takes it.
+        Running,
+    }
+
+    /// The uploads of a look that is done, without waiting; `None` with none.
+    pub(crate) fn take_done() -> Option<(Stream, Vec<Staging>)> {
+        if !PENDING.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut state = look();
+        match std::mem::replace(&mut *state, Look::Idle) {
+            Look::Done(stream, stagings) => {
+                PENDING.store(false, Ordering::Release);
+                Some((stream, stagings))
+            }
+            other => {
+                *state = other;
+                None
+            }
+        }
+    }
+
     static LOOK: Mutex<Look> = Mutex::new(Look::Idle);
     static CHANGED: Condvar = Condvar::new();
     /// Whether [`LOOK`] is anything but idle: [`take`]'s check without the lock.
@@ -6086,6 +6214,10 @@ pub(crate) mod background {
                 let mut state = look();
                 loop {
                     if let Look::Asked(frame) = *state {
+                        // (`WINMAC_METAL_BG_NO_WAIT=1`: nothing is known of this look yet.)
+                        if no_wait() {
+                            *SCANNED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        }
                         *state = Look::Running;
                         break frame;
                     }
@@ -6121,27 +6253,49 @@ pub(crate) mod background {
     }
 
     /// Before a submission: the uploads a background look recorded, waiting for one that is running; `None` with
-    /// no look (one only asked for is called off: the caller looks itself).
-    pub(crate) fn take() -> Option<(Stream, Vec<Staging>)> {
+    /// no look (one only asked for is called off: the caller looks itself). `WINMAC_METAL_BG_NO_WAIT=1`
+    /// ([`no_wait`]): a running look is waited for only until its walk has ended, and left running
+    /// ([`Taken::Running`]) unless it goes through a texture never uploaded or waiting for a finer mip.
+    pub(crate) fn take() -> Taken {
         if !PENDING.load(Ordering::Acquire) {
-            return None;
+            return Taken::None;
         }
         let mut state = look();
         loop {
             match std::mem::replace(&mut *state, Look::Idle) {
                 Look::Idle | Look::Asked(_) => {
                     PENDING.store(false, Ordering::Release);
-                    return None;
+                    return Taken::None;
                 }
                 Look::Running => {
                     *state = Look::Running;
+                    if no_wait() && matches!(verdict_now(&[]), Verdict::Leave | Verdict::Shared) {
+                        return Taken::Running;
+                    }
                     state = CHANGED.wait(state).unwrap_or_else(|e| e.into_inner());
                 }
                 Look::Done(stream, stagings) => {
                     PENDING.store(false, Ordering::Release);
-                    return Some((stream, stagings));
+                    return Taken::Uploads(stream, stagings);
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{Scanned, Verdict, verdict};
+
+        /// `WINMAC_METAL_BG_NO_WAIT`: nothing known waits; a never-uploaded texture waits; a texture of the
+        /// submission's own later look is shared; else the submission goes first.
+        #[test]
+        fn a_submission_leaves_a_look_only_when_it_may() {
+            let s = |must_wait: bool, textures: &[usize]| Scanned { must_wait, textures: textures.iter().copied().collect() };
+            assert_eq!(verdict(None, &[]), Verdict::NotYet);
+            assert_eq!(verdict(Some(&s(true, &[1])), &[]), Verdict::First);
+            assert_eq!(verdict(Some(&s(false, &[1, 2])), &[2]), Verdict::Shared);
+            assert_eq!(verdict(Some(&s(false, &[1, 2])), &[3]), Verdict::Leave);
+            assert_eq!(verdict(Some(&s(false, &[])), &[]), Verdict::Leave);
         }
     }
 }
