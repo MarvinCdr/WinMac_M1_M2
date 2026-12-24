@@ -2,6 +2,7 @@
 //! the `dx.op` declarations it calls, its signatures and bound resources,
 //! and the metadata and container that wrap it up (SM 6.6, validator 1.6).
 
+use super::bitcode::rect_vertices::Output;
 use super::bitcode::{Attr, Md, Module, Ty, V, opt, pred};
 use super::container::{self, Binding, Psv, SigElement};
 use crate::native::HwStage;
@@ -10,6 +11,25 @@ thread_local! {
     /// The clean-up passes ([`opt`]) that [`Shader::new`] gives the programs
     /// this thread makes, while a [`CleanScope`] says so (mac).
     static CLEAN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Whether vertex modules finished on this thread complete rectangle
+    /// lists by themselves ([`RectVerticesScope`]; mac).
+    static RECT_VERTICES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mac (`emit::Options::rect_vertices`): as [`CleanScope`], whether the vertex
+/// modules made from here on get `Module::complete_rectangles`.
+pub(crate) struct RectVerticesScope(bool);
+
+impl RectVerticesScope {
+    pub(crate) fn new(on: bool) -> Self {
+        RectVerticesScope(RECT_VERTICES.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for RectVerticesScope {
+    fn drop(&mut self) {
+        RECT_VERTICES.with(|c| c.set(self.0));
+    }
 }
 
 /// Gives the programs this thread makes the clean-up passes `passes`
@@ -785,6 +805,23 @@ impl Shader {
     }
 
     /// The finished container.
+    /// [`Module::complete_rectangles`] with this program's signature: nothing
+    /// where the program is not for it (mac, `emit::Options::rect_vertices`).
+    fn complete_rectangles(&mut self) {
+        let Some(vertex) = self.inputs.iter().position(|e| e.kind == 1) else { return };
+        let outputs: Vec<Output> = self
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.row.is_some())
+            .map(|(id, e)| Output { id: id as u32, cols: e.cols, float: e.comp == 9 })
+            .collect();
+        let position = self.outputs.iter().position(|e| e.kind == 3 && e.cols >= 2 && e.comp == 9 && e.row.is_some());
+        let Some(position) = position.and_then(|p| outputs.iter().position(|o| o.id as usize == p)) else { return };
+        // (Why not is the same for the program in every run: nothing to say here.)
+        let _ = self.m.complete_rectangles(vertex as u32, &outputs, position);
+    }
+
     pub fn finish(mut self) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
@@ -801,6 +838,10 @@ impl Shader {
             self.m.optimise(passes);
         }
         self.m.guard_material_work(self.pixel);
+        // Mac: a vertex program's rectangles, whole (or the program as it is).
+        if RECT_VERTICES.with(std::cell::Cell::get) && !self.pixel && self.threads.is_none() && self.mesh.is_none() && self.gs.is_none() {
+            self.complete_rectangles();
+        }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.
         let uses = self.m.uses();

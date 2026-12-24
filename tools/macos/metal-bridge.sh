@@ -4505,8 +4505,12 @@ static const char *CLAMP_SOURCE =
     "    if (kind <= 1 || kind >= 4) {\n"
     "        uint indexed = (kind == 1 || kind == 5) ? 1u : 0u;\n"
     "        uint count = min(a[0], 1u << 24);\n"
+    // (Rectangles for a vertex program that makes six vertices of three: WINMAC_METAL_RECT_VERTEX, from ZverDVD's
+    // VICTORY_METAL_RECT_VERTEX. Its vertex n is of rectangle n / 6: the first vertex is twice as far on too.)
+    "        bool rects = kind == 0u && vertices == 1u;\n"
+    "        if (rects) count = count / 3u * 6u;\n"
     "        uint instances = min(a[1], (1u << 26) / max(count, 1u));\n"
-    "        d[0] = count; d[1] = instances; d[2] = a[2]; d[3] = a[3]; d[4] = indexed ? a[4] : 0;\n"
+    "        d[0] = count; d[1] = instances; d[2] = rects ? a[2] / 3u * 6u : a[2]; d[3] = a[3]; d[4] = indexed ? a[4] : 0;\n"
     "        if (kind >= 4) {\n"
     "            uint gx = (count && instances && vertices) ? (count + vertices - 1u) / vertices : 0u;\n"
     "            d[5] = gx; d[6] = gx ? instances : 0u; d[7] = gx ? 1u : 0u;\n"
@@ -8069,7 +8073,7 @@ static NTSTATUS submit(void *p)
                                         .records = (uint32_t)c[4],
                                         .counted = c[5] != 0,
                                         .widest = (uint32_t)c[7],
-                                        .vertices = (uint32_t)(c[0] >= 4 ? c[8] : 0),
+                                        .vertices = (uint32_t)(c[0] >= 4 ? c[8] : c[0] == 0 ? c[9] : 0), // (kind 0: 1 for WINMAC_METAL_RECT_VERTEX)
                                         ._pad = 0,
                                     };
                                     clamped_at[k] = out_off;

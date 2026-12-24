@@ -506,6 +506,10 @@ pub(crate) struct Recording {
     wrap_cache_next: usize,
     root_cache: [Option<(u64, crate::metal::memory::Place)>; 16],
     root_cache_next: usize,
+    /// `WINMAC_METAL_RECT_VERTEX=1`: set before a draw of rectangle lists that may go through the pipeline's
+    /// vertex program for them ([`Recording::rectangles_by_vertices`]); [`Recording::bind_draw`] leaves it true
+    /// where it did bind that one (the draw is then six vertices for every three), false otherwise.
+    rect_draw: bool,
 }
 
 impl Default for Recording {
@@ -556,6 +560,7 @@ impl Default for Recording {
             wrap_cache_next: 0,
             root_cache: [None; 16],
             root_cache_next: 0,
+            rect_draw: false,
         }
     }
 }
@@ -1857,13 +1862,15 @@ impl Recording {
         // `WINMAC_CONSERVATIVE_GRID`: a draw that is no triangle list goes without the geometry program, as
         // [`Recording::geometry_draw`] says.
         let plain = p.grid_plain.filter(|_| primitive(self.topology) != Some(3));
+        // `WINMAC_METAL_RECT_VERTEX`: the pipeline's variant whose vertex program completes the rectangles.
+        let mut rect = std::mem::take(&mut self.rect_draw) && p.rect_vertex.is_some() && plain.is_none() && pull.is_none();
         for i in 0..n_stages {
             let stage = match p.stages[i].1 {
                 Visibility::Pixel => RenderStage::Fragment,
                 Visibility::Mesh => RenderStage::Mesh,
                 // The converter's geometry emulation runs the vertex
                 // program as an object program.
-                _ if p.geometry.is_some() && plain.is_none() => RenderStage::Object,
+                _ if p.geometry.is_some() && plain.is_none() && !rect => RenderStage::Object,
                 _ => RenderStage::Vertex,
             };
             let entry = &mut stages[i];
@@ -1901,6 +1908,16 @@ impl Recording {
                 }
             }
         }
+        // `WINMAC_METAL_RECT_VERTEX`: nor the rectangles' variant (the same arguments, for the object stage then).
+        if rect && p.handle_for(&self.pass_formats) != p.handle {
+            rect = false;
+            for entry in &mut stages[..n_stages] {
+                if entry.0 == RenderStage::Vertex {
+                    entry.0 = RenderStage::Object;
+                }
+            }
+        }
+        self.rect_draw = rect;
         self.pass_writes |= p.writes;
         // Prepare any expanded rectangle vertex buffers before writing into stream.
         let mut expanded_slots: Vec<(u32, Handle, u64, u32)> = Vec::new();
@@ -1938,6 +1955,7 @@ impl Recording {
         let s = &mut self.current.stream;
         let rpipe = match pull {
             Some(q) => q.render,
+            None if rect => p.rect_vertex.unwrap_or(p.handle),
             None => plain.unwrap_or_else(|| p.handle_for(&self.pass_formats)),
         };
         if self.pass_rpipe != Some((rpipe, p.depth)) {
@@ -2596,6 +2614,14 @@ extern "system" fn targets(this: This, count: u32, handles: *const u64, one_rang
 }
 
 impl Recording {
+    /// `WINMAC_METAL_RECT_VERTEX=1`: whether a draw of the bound pipeline's rectangle lists that is not indexed
+    /// may go through its vertex program for them ([`Recording::rect_draw`]).
+    fn rectangles_by_vertices(&self) -> bool {
+        self.topology == RECTANGLE_LIST
+            && crate::mac_switches::rect_vertex()
+            && crate::pipeline::metal_pipeline(self.pipeline as This).is_some_and(|p| p.rect_vertex.is_some())
+    }
+
     /// Whether the draw goes through the pipeline's geometry program (its
     /// sizes), the input being triangles: a rectangle list, or a triangle
     /// list for a pipeline that has one. `None` for other draws; a
@@ -2630,7 +2656,18 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
         let Some(kind) = primitive(r.topology).or(geometry.map(|_| 3)) else {
             return;
         };
-        if let Some(p) = r.bind_draw() {
+        // `WINMAC_METAL_RECT_VERTEX`: six vertices for every three. The program takes vertex n as corner n % 6 of
+        // rectangle n / 6, made of the title's vertices 3 (n / 6) to 3 (n / 6) + 2, and the host's vertex numbers
+        // count from the draw's first: a first vertex on a rectangle's start is twice as far on.
+        r.rect_draw = geometry.is_some() && first % 3 == 0 && r.rectangles_by_vertices();
+        let bound = r.bind_draw();
+        if std::mem::take(&mut r.rect_draw) {
+            if bound.is_some() && vertices >= 3 && instances > 0 {
+                r.current.stream.draw(3, first / 3 * 6, vertices / 3 * 6, instances, first_instance);
+            }
+            return;
+        }
+        if let Some(p) = bound {
             match geometry {
                 Some(sizes) => r.current.stream.draw_geometry(sizes, None, vertices, instances, first, 0, first_instance),
                 None => {
@@ -4276,8 +4313,14 @@ impl Recording {
         };
         // `WINMAC_METAL_MESH_PULL`: a mesh draw of one record without a count may run as its pipeline's pull
         // variant (the bridge reads the record's groups on the GPU).
-        let Some((p, _)) = self.bind_mesh(kind == 3 && counted.is_none() && max == 1) else { return true };
+        // `WINMAC_METAL_RECT_VERTEX`: rectangle lists through the pipeline's vertex program for them (the bridge
+        // doubles each record's vertices).
+        self.rect_draw = kind == 0 && geometry.is_some() && self.rectangles_by_vertices();
+        let bound = self.bind_mesh(kind == 3 && counted.is_none() && max == 1);
+        let rects = std::mem::take(&mut self.rect_draw);
+        let Some((p, _)) = bound else { return true };
         let what = match (kind, geometry, primitive, index) {
+            _ if rects => Indirect::Rectangles,
             (0, Some(sizes), _, _) => Indirect::Geometry { sizes, indices: None },
             (1, Some(sizes), _, Some((_, _, gpu, wide, _, _))) => {
                 Indirect::Geometry { sizes, indices: Some(crate::metal::stream::GeometryIndices { wide, address: gpu }) }

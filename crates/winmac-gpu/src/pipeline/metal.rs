@@ -72,6 +72,11 @@ pub(crate) struct MetalPipeline {
     /// `WINMAC_CONSERVATIVE_GRID`: the geometry program stands in for conservative rasterization
     /// ([`conservative_grid`]). The same pipeline without it, for draws that are no triangle lists.
     pub(crate) grid_plain: Option<Handle>,
+    /// `WINMAC_METAL_RECT_VERTEX=1` (from ZverDVD's `VICTORY_METAL_RECT_VERTEX`, GPL-3.0): beside a rectangle
+    /// list's geometry program, the same pipeline with the vertex program translated to complete the rectangles
+    /// itself and no geometry program (its draws: six vertices for every three, its arguments the vertex
+    /// stage's). `None` where the program is not for that or the switch is off.
+    pub(crate) rect_vertex: Option<Handle>,
     /// The title's vertex buffer slots its input layout reads (bit per slot).
     pub(crate) vertex_slots: u32,
     /// Per-vertex input elements `(slot, byte_offset, dxgi_format)` when this
@@ -243,6 +248,7 @@ impl Drop for MetalPipeline {
         let mut made: Vec<Handle> = self.variants.get_mut().map(|v| v.values().copied().collect()).unwrap_or_default();
         made.extend(self.overlay.get().copied().flatten());
         made.extend(self.grid_plain);
+        made.extend(self.rect_vertex);
         for h in [self.handle, self.depth].into_iter().chain(made) {
             if h != 0 {
                 #[cfg(windows)]
@@ -717,6 +723,7 @@ impl MetalPipeline {
                     stages,
                     geometry: None,
                     grid_plain: None,
+                    rect_vertex: None,
                     vertex_slots: 0,
                     rect_inputs: Vec::new(),
                     static_samplers: compute_samplers,
@@ -879,6 +886,28 @@ impl MetalPipeline {
             0
         };
         let static_samplers = stages.iter().map(|&(_, v)| stage_samplers(v)).collect();
+        // `WINMAC_METAL_RECT_VERTEX`: a rectangle list's (not the grid's) pipeline without its geometry program,
+        // its vertex program completing the rectangles itself; it must bind as the first translation does.
+        let rect_vertex = (geometry.is_some() && !grid && !prebuild && crate::mac_switches::rect_vertex())
+            .then(|| {
+                let made = || -> Result<Option<Handle>, String> {
+                    let Some(vs) = stages[0].0.translate_rectangles()? else { return Ok(None) };
+                    if !binds_alike(&vs, host[0].0) {
+                        return Err("it does not bind as the first".into());
+                    }
+                    let vs = container(&vs, host[0].1).map_err(|e| e.to_string())?;
+                    Ok(Some(m.render_pipeline(Program::Vertex(&vs), fragment, &targets, &inputs)?.handle))
+                };
+                let made = made();
+                let why = match &made {
+                    Ok(Some(_)) => "made",
+                    Ok(None) => "not a program for it",
+                    Err(e) => e,
+                };
+                tracing::info!(?shaders, why, "WINMAC_METAL_RECT_VERTEX: a vertex program for its rectangles");
+                made.ok().flatten()
+            })
+            .flatten();
         // `WINMAC_WIRE_OVERLAY`: wires with no input layout and no geometry program, that write no UAV or
         // title memory (atomics, counters are not scene geometry), keep their first program for the overlay.
         let writes = stages.iter().any(|(s, _)| {
@@ -898,6 +927,7 @@ impl MetalPipeline {
             stages,
             geometry: geometry.map(|_| pipeline.threads),
             grid_plain,
+            rect_vertex,
             vertex_slots,
             rect_inputs,
             static_samplers,
@@ -925,6 +955,19 @@ impl MetalPipeline {
         }
         Some(made)
     }
+}
+
+/// `WINMAC_METAL_RECT_VERTEX`: whether two translations of one program take the same arguments.
+fn binds_alike(a: &winmac_shader::emit::HostShader, b: &winmac_shader::emit::HostShader) -> bool {
+    a.user_data == b.user_data
+        && a.samplers == b.samplers
+        && a.static_samplers == b.static_samplers
+        && a.root_cbvs == b.root_cbvs
+        && a.root_srvs == b.root_srvs
+        && a.root_uavs == b.root_uavs
+        && a.root_srv_bytes == b.root_srv_bytes
+        && (a.memory, a.memory_writes, a.view_addresses, a.heap, a.heap_writes, a.view_marks)
+            == (b.memory, b.memory_writes, b.view_addresses, b.heap, b.heap_writes, b.view_marks)
 }
 
 /// `WINMAC_METAL_MESH_PULL` (`super::mesh_pull`; from ZverDVD's
@@ -1039,6 +1082,7 @@ impl PullPipeline {
             stages: vec![(pull, Visibility::All)],
             geometry: None,
             grid_plain: None,
+            rect_vertex: None,
             vertex_slots: 0,
             rect_inputs: Vec::new(),
             static_samplers,

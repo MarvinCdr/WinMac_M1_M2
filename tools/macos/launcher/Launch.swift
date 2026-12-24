@@ -163,6 +163,8 @@ let zverdvdOptions = [
            "A texture streamed in is queued for its first upload once, not once for every slot that names it. Less lock waiting while the world streams in.", def: "Off"),
     Option("METAL_HASH_ONE_PASS", "Hash new textures in one pass", "1:On|0:Off",
            "A texture uploaded for the first time is read once to check it, not twice. Less CPU time while streaming.", def: "Off"),
+    Option("METAL_RECT_VERTEX", "Rectangles without mesh emulation", "1:On|0:Off",
+           "Rectangle draws (tiled lighting, weathering) are completed by their own vertex program instead of the mesh emulation, which costs the M2 a gap before each pass. ZverDVD: GPU −1.7 ms. Translates some shaders again once.", def: "Off"),
     Option("METAL_MESH_PULL", "Mesh draws as compute", "1:On|0:Off",
            "Mesh draws run as compute before their pass, then as a plain draw (the M2 has no mesh hardware). ZverDVD: frame −7.4 ms, GPU −8.8 ms on an M1 Max. Here only shadow and depth-only passes. Works on both the Metal 4 and Metal 3 queues. May show glass or edge glitches on the M2. Translates shaders again once.", def: "Off"),
     Option("METAL_MESH_PULL_AHEAD", "Mesh compute runs ahead", "1:On|0:Off",

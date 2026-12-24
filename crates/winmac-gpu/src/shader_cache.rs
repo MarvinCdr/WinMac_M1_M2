@@ -674,6 +674,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And a vertex program that completes rectangle lists by itself (`WINMAC_METAL_RECT_VERTEX=1`, its second
+    // translation); else nothing.
+    let key = if options.rect_vertices {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"rect vertices 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And first-lane reads of values the same in every lane taken as the lane's own
     // (`WINMAC_UNIFORM_FIRST=1`); off, nothing.
     let key = if options.uniform_first {
@@ -908,6 +918,9 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         // Only for a mesh pipeline's pull variant, which asks for it
         // (`crate::pipeline::translate_pull`).
         mesh_pull: false,
+        // Only for a vertex program's second translation, which asks for it
+        // (`crate::pipeline::Shader::translate_rectangles`).
+        rect_vertices: false,
         halves_order: false,
         shader_clean: crate::mac_switches::shader_clean(),
         fast_math: crate::mac_switches::fast_math(),
@@ -1666,6 +1679,7 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { fast_minmax: true, ..off }));
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { rcp_fast: true, ..off }));
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { mesh_pull: true, ..off }));
+        assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { rect_vertices: true, ..off }));
         let fast = winmac_shader::emit::Options { fast_math: true, fast_flush: true, ..off };
         assert_ne!(translation_build(fast), translation_build(winmac_shader::emit::Options { fast_minmax: true, ..fast }));
     }

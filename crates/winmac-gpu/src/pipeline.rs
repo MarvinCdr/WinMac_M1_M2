@@ -241,6 +241,30 @@ pub(crate) struct Translated {
 
 #[cfg(any(windows, target_os = "macos"))]
 impl Shader {
+    /// mac (`WINMAC_METAL_RECT_VERTEX=1`; from ZverDVD's `VICTORY_METAL_RECT_VERTEX`, GPL-3.0): vertex
+    /// program `self` translated to complete rectangle lists by itself
+    /// (`winmac_shader::emit::Options::rect_vertices`), with the options of its first translation; `None`
+    /// where it is not a program for that (the same code as the first).
+    pub(crate) fn translate_rectangles(&self) -> Result<Option<winmac_shader::emit::HostShader>, String> {
+        let first = self.translated().ok_or("it has no first translation")?;
+        let mut container = self.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if container.is_empty()
+            && let (Some(full), Some(dir)) = (self.spilled.get(), SPILL_DIR.get())
+        {
+            container = crate::read_file(&spill_path(dir, full)).unwrap_or_default();
+        }
+        if container.is_empty() {
+            return Err("its container is gone".into());
+        }
+        let options = self
+            .options
+            .or_else(|| lighting_options(self.stage, &self.hash))
+            .or_else(|| ray_clean_options(self.stage, &container))
+            .unwrap_or_else(crate::shader_cache::runtime_options);
+        let made = crate::shader_cache::host_shader_with(&container, winmac_shader::emit::Options { rect_vertices: true, ..options }).0?;
+        Ok((made.dxil != first.host.dxil).then_some(made))
+    }
+
     /// The translation, made on first use (or taken from the cache); a
     /// shader that does not translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {
@@ -275,6 +299,9 @@ impl Shader {
                         || (mesh_pull()
                             && self.stage == "mesh"
                             && done.0.as_ref().is_ok_and(|t| winmac_shader::emit::mesh_pullable(&t.host.dxil)));
+                    // mac (`WINMAC_METAL_RECT_VERTEX`): and a vertex shader's, which may be one of rectangle
+                    // lists ([`Shader::translate_rectangles`]).
+                    let keep = keep || (self.stage == "vertex" && crate::mac_switches::rect_vertex() && done.0.is_ok());
                     if !keep && !metal::keep_glass_source(self) {
                         *container = Vec::new();
                     }

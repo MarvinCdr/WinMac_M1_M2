@@ -1077,6 +1077,12 @@ pub struct Options {
     /// outputs or system values besides the position (clip distances and
     /// the like) are refused. The shader cache keys on it.
     pub mesh_pull: bool,
+    /// `WINMAC_METAL_RECT_VERTEX=1` (mac; from ZverDVD's `VICTORY_METAL_RECT_VERTEX`):
+    /// a vertex program of rectangle lists makes the six vertices of each
+    /// rectangle's two triangles itself (`bitcode::rect_vertices`), for a draw
+    /// of twice the vertices with no geometry program. The same container as
+    /// without it where the program is not for that. The shader cache keys on it.
+    pub rect_vertices: bool,
     /// A wave64 compute program of more than 32 threads, on a host of
     /// 32-lane waves, that loads a UAV (or runs an atomic on one) after a
     /// UAV store with no group barrier between, which the console wave's
@@ -1678,6 +1684,8 @@ fn emit_pruned(
     // Mac (`Options::shader_clean`): the modules made from here on get the
     // clean-up passes.
     let _clean = shader::CleanScope::new(options.shader_clean);
+    // And a vertex program's rectangles completed by itself (not a mesh program's compute form's).
+    let _rects = shader::RectVerticesScope::new(options.rect_vertices && !options.mesh_pull);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a

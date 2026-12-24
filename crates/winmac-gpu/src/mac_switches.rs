@@ -460,6 +460,22 @@ pub(crate) fn rcp_fast() -> bool {
     })
 }
 
+/// mac: `WINMAC_METAL_RECT_VERTEX=1` (off by default; from ZverDVD's `VICTORY_METAL_RECT_VERTEX`, GPL-3.0):
+/// rectangle lists whose vertex program allows it (the tiled lighting's and weathering's) are drawn as
+/// triangle lists by a vertex program that completes each rectangle itself, not through a mesh program behind
+/// it. An indirect mesh draw after compute work costs an M1 or M2 a gap before its pass (ZverDVD: GPU −1.7 ms
+/// on an M1 Max). Its vertex programs are translated a second time (their own cache keys).
+pub(crate) fn rect_vertex() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_METAL_RECT_VERTEX").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_METAL_RECT_VERTEX=1: rectangle lists are completed by their vertex programs and drawn as triangles");
+        }
+        on
+    })
+}
+
 /// The programs (the title's hashes) that keep exact reciprocals with `WINMAC_RCP_FAST=1`: with the
 /// host's own they spill more. ZverDVD's list (made 17 Dec 2026 on an M1 Max from the spill bytes of
 /// both translations); shortcut: not remade on the M2 Pro, redo it if spills show up. Sorted, one a line.
