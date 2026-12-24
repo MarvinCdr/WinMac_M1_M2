@@ -901,20 +901,13 @@ pub(crate) fn metal_pipeline<'a>(this: This) -> Option<&'a metal::MetalPipeline>
 /// without a variant (clip distances, linked pairs, glass, refused
 /// pipelines) stay mesh draws; with the converter's position invariance on
 /// ([`pull_invariant`], the default here) so do draws to depth targets that
-/// passes with colour targets draw to. The Metal 3 command queue only: with
-/// `WINMAC_METAL4_CMD=1` it stays off (said once).
+/// passes with colour targets draw to. Both command queues (the bridge's
+/// Metal 3 submit and mtl4-cmd-submit.h).
 #[cfg(windows)]
 pub(crate) fn mesh_pull() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = crate::metal::on() && std::env::var("WINMAC_METAL_MESH_PULL").is_ok_and(|v| v.trim() == "1");
-        // shortcut: no pulled draws on the Metal 4 queue (the bridge has them in its Metal 3 submit
-        // only); port them to mtl4-cmd-submit.h if the pull pays off on the Metal 3 queue.
-        let mtl4 = std::env::var("WINMAC_METAL4_CMD").is_ok_and(|v| v == "1");
-        if asked && mtl4 {
-            tracing::warn!("WINMAC_METAL_MESH_PULL=1 is left off: it needs the Metal 3 queue (WINMAC_METAL4_CMD=0)");
-        }
-        let on = asked && !mtl4;
+        let on = crate::metal::on() && std::env::var("WINMAC_METAL_MESH_PULL").is_ok_and(|v| v.trim() == "1");
         if on {
             tracing::info!(
                 invariant = pull_invariant(),

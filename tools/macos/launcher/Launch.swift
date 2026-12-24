@@ -158,7 +158,7 @@ let zverdvdOptions = [
     Option("KEPT_MIPS_MB", "Kept texture levels (MB)", "512|1024|1536",
            "How much already-read texture detail is kept to reuse when you come back to a place. ZverDVD uses 1024 on 32 GB Macs: fewer textures read again. More memory.", def: "512"),
     Option("METAL_MESH_PULL", "Mesh draws as compute", "1:On|0:Off",
-           "Mesh draws run as compute before their pass, then as a plain draw (the M2 has no mesh hardware). ZverDVD: frame −7.4 ms, GPU −8.8 ms on an M1 Max. Here only shadow and depth-only passes. Switches to the Metal 3 queue (the Metal 4 queue is part of the set that gained here: measure both). May show glass or edge glitches on the M2. Translates shaders again once.", def: "Off"),
+           "Mesh draws run as compute before their pass, then as a plain draw (the M2 has no mesh hardware). ZverDVD: frame −7.4 ms, GPU −8.8 ms on an M1 Max. Here only shadow and depth-only passes. Works on both the Metal 4 and Metal 3 queues. May show glass or edge glitches on the M2. Translates shaders again once.", def: "Off"),
     Option("METAL_MESH_PULL_AHEAD", "Mesh compute runs ahead", "1:On|0:Off",
            "With mesh draws as compute: a 1 GB ring instead of 512 MB, so a pass's compute runs beside the pass before it. Unproven in ZverDVD. Does nothing without the option above.", def: "Off"),
 ]

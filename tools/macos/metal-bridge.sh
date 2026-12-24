@@ -4483,7 +4483,7 @@ enum {
     K_PULL_ARGS = 46, // WINMAC_METAL_MESH_PULL: the next mesh draw is a pulled one (the render pipeline set is its pull
                       // variant's): the compute form's arguments (address, bytes), resource heap, sampler heap, where in
                       // them the record's and the ring's addresses go (bytes in), its compute pipeline, the bytes of a
-                      // vertex, threads x y z. Metal 3 submit only (the Rust side keeps it off with WINMAC_METAL4_CMD=1)
+                      // vertex, threads x y z. Both submits (Metal 3 here, Metal 4 in mtl4-cmd-submit.h)
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
 

@@ -251,7 +251,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         }
 
         // Pre-scan stream for TLAB, indirect scratch, rect expansion, and RT scratch budgets.
-        u64 indirect = 0, scratch_bytes = 16, tlab_bytes = 0;
+        u64 indirect = 0, scratch_bytes = 16, tlab_bytes = 0, dmesh = 0, pargs = 0;
         int has_indirect_draws = 0;
         u64 rect_expands = 0, rect_scratch_bytes = 0;
         u64 rt_scratch_bytes = 0, rt_scratch_one = 0;
@@ -270,6 +270,14 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 scratch_bytes += bytes;
                 if (w[i + 1] == 2) tlab_bytes += (w[i + 13] + 15) & ~15ull;
                 else has_indirect_draws = 1;
+            } else if (k == K_DRAW_MESH && l == 7) {
+                dmesh++;
+            } else if (k == K_PULL_ARGS && l == 12) {
+                // WINMAC_METAL_MESH_PULL: a pulled draw's arguments, its record, groups and indexed draw (64 bytes), its
+                // prep job, and room to round both to 16 bytes.
+                pargs++;
+                tlab_bytes += (w[i + 2] + 15) & ~15ull;
+                scratch_bytes += 128;
             } else if (k == K_EXPAND_RECTS_INDIRECT && l >= 9) {
                 rect_expands++;
                 u64 stride = w[i + 4] & 0xffffffffu, max_r = w[i + 5];
@@ -291,8 +299,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         u64 scratch_used = 16;
         u64 *clamped_at = NULL;
         int scratch_used_slot = -1;
-        if (indirect > 0) {
-            clamped_at = calloc((size_t)indirect, sizeof(u64));
+        if (indirect > 0 || pargs > 0) {
+            clamped_at = indirect ? calloc((size_t)indirect, sizeof(u64)) : NULL;
             if (scratch_bytes > 16) {
                 u64 want = (scratch_bytes + 65535ull) & ~65535ull;
                 int picked = -1;
@@ -327,6 +335,22 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 // what an earlier submission left there would be drawn as counts, without an end.
                 if (scratch) memset(scratch.contents, 0, (size_t)(scratch_bytes < scratch.length ? scratch_bytes : scratch.length));
             }
+        }
+
+        // WINMAC_METAL_MESH_PULL (as in the Metal 3 submit, metal-bridge.sh): the command buffer's pulled draws, and per
+        // indirect and per direct mesh draw 0 (not pulled) or its place there + 1 (-1: a direct draw of no group);
+        // whether a K_PULL_ARGS came since the last mesh draw. The ring and its header are resident (make_resident in
+        // pull_ring) like the other long-lived buffers.
+        struct pull_draw *pull_draws = NULL;
+        int32_t *pull_ind = NULL, *pull_dir = NULL;
+        u64 pull_n = 0, dmesh_seen = 0;
+        int pargs_pending = 0, pull_pass = 0, pull_slot = 0, pull_vb = 0;
+        const u64 pull_seq_0 = pull_seq;
+        const int pfence_armed_0[2] = { pfence_armed[0], pfence_armed[1] };
+        if (pargs && scratch && pull_ring()) {
+            pull_draws = calloc((size_t)pargs, sizeof *pull_draws);
+            if (pull_draws && indirect) pull_ind = calloc((size_t)indirect, sizeof(int32_t));
+            if (pull_draws && dmesh) pull_dir = calloc((size_t)dmesh, sizeof(int32_t));
         }
 
         // Acquire pooled private RT build scratch buffer.
@@ -392,6 +416,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         if (!mtl4_wait_sem(mtl4_sem[slot], "submit_mtl4")) {
             free(clamped_at);
             free(rect_offs);
+            free(pull_draws);
+            free(pull_ind);
+            free(pull_dir);
             a->serial = last_serial;
             a->ok = 1;
             pthread_mutex_unlock(&submit_lock);
@@ -476,6 +503,20 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         u64 at = 0;
 
 #define M4_TLAB(ptr, bytes) mtl4_tlab_push(tlab_ptr, tlab_gpu, tlab_cap, &tlab_used, (ptr), (size_t)(bytes), &cb_retain, &unres_list)
+// WINMAC_METAL_MESH_PULL: a pulled draw `pd` in the open pass, whose pipeline is its pull variant's: the vertex stage's
+// root arguments are the ring's address (until a vertex K_ARGS binds its own: cur_rtlab[0] = 0 makes it rebind).
+#define M4_PULL_DRAW(pd) do { \
+    if (!pull_vb) { \
+        uint64_t ring_ = pull_ring_buf.gpuAddress; \
+        [at_r0 setAddress:M4_TLAB(&ring_, sizeof ring_) atIndex:2]; \
+        cur_rtlab[0] = 0; render_args[0] = (struct bound_args){0}; \
+        pull_vb = 1; \
+    } \
+    pull_pass = 1; render_dirty = 1; r_draws++; \
+    [r4 drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt32 \
+                  indexBuffer:pull_ring_buf.gpuAddress indexBufferLength:(NSUInteger)pull_ring_buf.length \
+               indirectBuffer:(scratch.gpuAddress + (pd)->out_off + 32)]; \
+} while (0)
 #define M4_GT_PRE() do { \
     if (gt_cur) { \
         gt_cur->pre_copies = gt_pre[0]; gt_cur->pre_fills = gt_pre[1]; \
@@ -493,13 +534,17 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
     memset(at_r_bound, 0, sizeof(at_r_bound)); memset(vertex_slots, 0, sizeof(vertex_slots)); \
     has_info = false; \
     cur_has_raster = 0; cur_has_blend = 0; cur_has_sref = 0; cur_vp_n = 0; cur_sc_n = 0; \
-    fg_pipe_writes = 0; fg_pipe_rev_z = -1; \
+    fg_pipe_writes = 0; fg_pipe_rev_z = -1; pull_vb = 0; \
 } while (0)
 #define M4_BLIT_RESET() do { \
     m4_buf_state_reset(&m4_buf_st); m4_tex_state_reset(&m4_tex_st); blit_untracked = 0; \
 } while (0)
 #define M4_END_R4() do { \
     if (r4) { \
+        if (pull_pass) { \
+            [r4 updateFence:pfence[pull_slot] afterEncoderStages:MTLStageVertex]; \
+            pfence_armed[pull_slot] = 1; pull_pass = 0; \
+        } \
         if (tbdr_pipe) { \
             [r4 updateFence:mtl4_rfence afterEncoderStages:M4_ALL_RENDER]; \
             mtl4_rfence_armed = 1; \
@@ -1097,6 +1142,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 }
                 FP_COUNT(o[0] == 2 ? o[8] : fp_rp);
                 u64 k = indirect_seen++, records = o[4];
+                // WINMAC_METAL_MESH_PULL: whether a K_PULL_ARGS came before this draw (taken here, before any way out).
+                const int was_pulled = o[0] != 2 ? pargs_pending : 0;
+                if (o[0] != 2) pargs_pending = 0;
                 if (!records) break;
                 u64 off = ~0ull;
                 if (o[0] == 2) {
@@ -1260,6 +1308,16 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 }
                 // Render indirect draws (kinds 0, 1, 3, 4, 5).
                 if (!r4) { ok = 0; break; }
+                {
+                    // WINMAC_METAL_MESH_PULL: a pulled draw's kernel ran before the pass. One recorded as pulled but
+                    // not taken (no ring, no room) draws nothing: the pipeline set is no mesh pipeline.
+                    if (pull_ind && k < indirect && pull_ind[k] > 0) {
+                        M4_PULL_DRAW(&pull_draws[pull_ind[k] - 1]);
+                        rect_expanded_next = 0;
+                        break;
+                    }
+                    if (was_pulled) { rect_expanded_next = 0; break; }
+                }
                 off = clamped_at ? clamped_at[k] : 0;
                 if (!off || off == ~0ull) break;
                 render_dirty = 1;
@@ -1641,6 +1699,124 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                         }
                     }
                 }
+                // WINMAC_METAL_MESH_PULL: the pass's mesh draws recorded after K_PULL_ARGS (direct with groups in x alone,
+                // indirect with one record and no count): each one's 64 bytes of scratch, its arguments with the
+                // addresses of its record and of the ring (in the TLAB), its prep job; then the prep, and the kernels in
+                // a compute encoder of their own (an indirect dispatch's groups are fetched in fence order, as the clamps').
+                if (pull_draws && scratch) {
+                    const u64 pull_first = pull_n;
+                    const u64 *pp = NULL; // the K_PULL_ARGS since the last mesh draw
+                    #define M4_PULL_TAKE(role, gpu, n_groups) do { \
+                        u64 plen = pp[1], o_off = (scratch_used + 15) & ~15ull; \
+                        if (pull_n < pargs && plen && plen <= (1u << 16) && pp[4] + 8 <= plen && pp[5] + 8 <= plen \
+                            && pp[6] && pp[7] >= 4 && pp[7] <= 4096 && !(pp[7] & 3) && pp[8] * pp[9] * pp[10] >= 1 && pp[8] * pp[9] * pp[10] <= 1024 \
+                            && o_off + 64 <= scratch.length && o_off + 64 <= 0xffffffffull) { \
+                            uint8_t *pcopy = malloc((size_t)plen); \
+                            if (pcopy) { \
+                                u64 rec = scratch.gpuAddress + o_off, ring = pull_ring_buf.gpuAddress; \
+                                memcpy(pcopy, (const void *)(uintptr_t)pp[0], (size_t)plen); \
+                                memcpy(pcopy + pp[4], &rec, 8); \
+                                memcpy(pcopy + pp[5], &ring, 8); \
+                                u64 a_gpu = M4_TLAB(pcopy, plen); \
+                                free(pcopy); \
+                                scratch_used = o_off + 64; \
+                                /* toff holds the arguments' GPU address here (the Metal 3 submit: a TLAB offset) */ \
+                                pull_draws[pull_n] = (struct pull_draw){ pp, o_off, a_gpu, (gpu), (n_groups) }; \
+                                (role) = (int32_t)++pull_n; \
+                            } \
+                        } \
+                    } while (0)
+                    for (u64 i = at + len, k = indirect_seen, dk = dmesh_seen; i < a->words;) {
+                        u64 h = w[i], l = (h >> 16) & 0xffff, hk = h & 0xffff;
+                        if (l == 0 || l > a->words - i || hk == K_END_PASS || hk == K_PASS) break;
+                        const u64 *c = w + i + 1;
+                        if (hk == K_PULL_ARGS && l == 12) pp = c;
+                        else if (hk == K_INDIRECT && l == 17) {
+                            if (pp && c[0] == 3 && c[4] == 1 && !c[5] && c[1] && pull_ind && k < indirect) {
+                                __unsafe_unretained id<MTLBuffer> ib = OBJ(c[1]);
+                                if (ib) M4_PULL_TAKE(pull_ind[k], ib.gpuAddress + c[2], 0);
+                            }
+                            pp = NULL;
+                            k++;
+                        } else if (hk == K_DRAW_MESH && l == 7) {
+                            if (pp && c[1] == 1 && c[2] == 1 && c[0] == 0 && pull_dir && dk < dmesh)
+                                pull_dir[dk] = -1; // a direct draw of no group: no kernel, no draw
+                            else if (pp && c[1] == 1 && c[2] == 1 && c[0] <= 65535 && pull_dir && dk < dmesh)
+                                M4_PULL_TAKE(pull_dir[dk], 0, c[0]);
+                            pp = NULL;
+                            dk++;
+                        }
+                        i += l;
+                    }
+                    #undef M4_PULL_TAKE
+                    u64 pulled = pull_n - pull_first, jobs_off = (scratch_used + 15) & ~15ull;
+                    if (pulled && jobs_off + pulled * sizeof(struct pull_job) > scratch.length) {
+                        // No room for the jobs: none of these draws is pulled after all (they draw nothing).
+                        for (u64 q = 0; q < indirect && pull_ind; q++) if (pull_ind[q] > (int32_t)pull_first) pull_ind[q] = 0;
+                        for (u64 q = 0; q < dmesh && pull_dir; q++) if (pull_dir[q] > (int32_t)pull_first) pull_dir[q] = 0;
+                        pull_n = pull_first;
+                        pulled = 0;
+                    }
+                    if (pulled) {
+                        struct pull_job *jobs = (struct pull_job *)((uint8_t *)scratch.contents + jobs_off);
+                        scratch_used = jobs_off + pulled * sizeof(struct pull_job);
+                        for (u64 q = 0; q < pulled; q++) {
+                            const struct pull_draw *pd = &pull_draws[pull_first + q];
+                            jobs[q] = (struct pull_job){ pd->args_gpu, (uint32_t)pd->groups, (uint32_t)(pd->pa[8] * pd->pa[9] * pd->pa[10]),
+                                                         (uint32_t)pd->pa[7], (uint32_t)pd->out_off };
+                        }
+                        struct pull_params prm = { (uint32_t)pulled, (uint32_t)pull_ring_bytes(), (uint32_t)pull_ahead(), 0 };
+                        M4_PREP_DISPATCH();
+                        if (ok) {
+                            if (compute_dirty) {
+                                [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                                             visibilityOptions:MTL4VisibilityOptionDevice | alias_vis];
+                                compute_dirty = 0;
+                            }
+                            [ce4 setComputePipelineState:pull_prep_pipeline()];
+                            M4_RESET_C();
+                            [at_c setAddress:scratch.gpuAddress + jobs_off atIndex:0];
+                            [at_c setAddress:scratch.gpuAddress atIndex:1];
+                            [at_c setAddress:pull_head_buf.gpuAddress atIndex:2];
+                            [at_c setAddress:M4_TLAB(&prm, sizeof prm) atIndex:3];
+                            // One thread group: it takes the pass's place in the ring, then each draw's by prefix sums.
+                            [ce4 dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                            ce4_stages_dirty |= MTLStageDispatch;
+                            compute_dirty = 1;
+                            // The kernels in an encoder of their own after the prep's: their groups and records are
+                            // read in fence order.
+                            M4_END_CE4();
+                            M4_PREP_DISPATCH();
+                        }
+                        if (ok) {
+                            // What these write may take the place of what an earlier pulled pass's vertex stage reads:
+                            // the last pass's (fence 0 always), or with WINMAC_METAL_MESH_PULL_AHEAD the one before the
+                            // last (the fence of this pass's parity). A fence no pass updated since it was last waited
+                            // for is not waited for.
+                            pull_slot = pull_ahead() ? (int)(pull_seq & 1) : 0;
+                            pull_seq++;
+                            if (pfence_armed[pull_slot]) {
+                                [ce4 waitForFence:pfence[pull_slot] beforeEncoderStages:MTLStageDispatch];
+                                pfence_armed[pull_slot] = 0;
+                            }
+                            for (u64 q = pull_first; q < pull_n; q++) {
+                                const struct pull_draw *pd = &pull_draws[q];
+                                const u64 *pa = pd->pa;
+                                if (cur_cpipe != pa[6]) { [ce4 setComputePipelineState:OBJ(pa[6])]; cur_cpipe = pa[6]; }
+                                // (A heap of 0: the list had none set, so the program reads none.)
+                                if (pa[2] && cur_ch0 != pa[2]) { [at_c setAddress:((id<MTLBuffer>)OBJ(pa[2])).gpuAddress atIndex:0]; cur_ch0 = pa[2]; }
+                                if (pa[3] && cur_ch1 != pa[3]) { [at_c setAddress:((id<MTLBuffer>)OBJ(pa[3])).gpuAddress atIndex:1]; cur_ch1 = pa[3]; }
+                                [at_c setAddress:pd->toff atIndex:2];
+                                [ce4 dispatchThreadgroupsWithIndirectBuffer:(scratch.gpuAddress + pd->out_off + 16)
+                                                      threadsPerThreadgroup:MTLSizeMake((NSUInteger)pa[8], (NSUInteger)pa[9], (NSUInteger)pa[10])];
+                            }
+                            M4_RESET_C();
+                            ce4_stages_dirty |= MTLStageDispatch;
+                            compute_dirty = 1;
+                        }
+                        if (!ok) break;
+                    }
+                }
                 M4_END_CE4();
                 BOOL will_split = mtl4_pass_has_inpass_split(w, at + len, a->words) ? YES : NO;
                 MTL4RenderPassDescriptor *rpd4 = mtl4_make_render_pass_desc(o, NO, will_split);
@@ -1770,10 +1946,15 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     [r4 setStencilFrontReferenceValue:(uint32_t)o[0] backReferenceValue:(uint32_t)o[1]];
                 }
                 break;
+            case K_PULL_ARGS:
+                if (len != 12 || !r4) { ok = 0; break; }
+                pargs_pending = 1;
+                break;
             case K_ARGS: {
                 if (len != 6 || !r4) { ok = 0; break; }
                 u64 stage = o[0];
                 if (stage >= 4) { ok = 0; break; }
+                if (stage == 0) pull_vb = 0; // (the pulled draws' ring address was at index 2)
                 const void *bytes = (const void *)(uintptr_t)o[1];
                 if (reuse_args && cur_rtlab[stage]
                     && (!o[3] || cur_rh[stage][0] == o[3])
@@ -1865,6 +2046,17 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             }
             case K_DRAW_MESH:
                 if (len != 7 || !r4) { ok = 0; break; }
+                {
+                    // WINMAC_METAL_MESH_PULL: as for an indirect draw (K_INDIRECT).
+                    const u64 dk = dmesh_seen++;
+                    const int was_pulled = pargs_pending;
+                    pargs_pending = 0;
+                    if (pull_dir && dk < dmesh && pull_dir[dk] > 0) {
+                        M4_PULL_DRAW(&pull_draws[pull_dir[dk] - 1]);
+                        break;
+                    }
+                    if (was_pulled) break; // (a draw of no group too)
+                }
                 if (fg_pass_desc) {
                     fg_draw_writes |= fg_pipe_writes | (fg_pipe_rev_z >= 0 ? FG_DEPTH_WRITE : 0u);
                     if (fg_pipe_rev_z >= 0) fg_draw_rev_z = fg_pipe_rev_z;
@@ -3462,8 +3654,17 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         M4_END_R4();
         free(clamped_at);
         free(rect_offs);
+        free(pull_draws);
+        free(pull_ind);
+        free(pull_dir);
 
         if (!ok) {
+            if (!mid_committed) {
+                // (WINMAC_METAL_MESH_PULL: this submission's encoders never run. With a part committed the fences
+                // stay as they are: a wait for a fence no encoder updated waits for nothing.)
+                pull_seq = pull_seq_0;
+                pfence_armed[0] = pfence_armed_0[0]; pfence_armed[1] = pfence_armed_0[1];
+            }
             if (cb_open) [cb4 endCommandBuffer];
             if (mid_committed) {
                 u64 err_serial = ++last_serial;
@@ -3559,6 +3760,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
 #undef M4_GT_OWNED
 #undef M4_MESH_DIRTY_WAR
 #undef M4_FLUSH_MID_CB
+#undef M4_PULL_DRAW
 }
 
 static NTSTATUS submit_mtl4(struct submit_args *a)
