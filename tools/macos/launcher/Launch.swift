@@ -6,6 +6,8 @@ struct Option: Identifiable {
     let name: String
     let choices: [(String, String)]
     let hint: String
+    /// What "Default" means, shown beside it ("Off", "8"...); empty: not said.
+    var def = ""
     var defaultLabel: String {
         switch id {
         case "WINMAC_CONSOLE": "Series S (default)"
@@ -18,10 +20,11 @@ struct Option: Identifiable {
         case "WINMAC_KEYMAP": "PC (default)"
         case "WINMAC_KEYS": "On (default)"
         case "WINMAC_WINE_RUNTIME": "Rosetta 2 (default)"
-        default: "Default"
+        default: def.isEmpty ? "Default" : "Default (\(def))"
         }
     }
-    init(_ key: String, _ name: String, _ values: String = "1:On|0:Off", _ hint: String = "") {
+    init(_ key: String, _ name: String, _ values: String = "1:On|0:Off", _ hint: String = "", def: String = "") {
+        self.def = def
         id = ["RAYS", "RAYS_PLUS"].contains(key) ? key : "WINMAC_" + key
         self.name = name
         self.hint = hint
@@ -141,19 +144,19 @@ let advancedGraphics = [
 // Local add-on: speed-ups ported from ZverDVD (Animacustoms/ZverDVD_M1_Max, GPL-3.0), all off unless turned on here.
 let zverdvdOptions = [
     Option("SUBRENDER_WORKERS", "Render workers", "6|4|8",
-           "Threads that record the game's draw lists. WinMac's default is 8; ZverDVD uses the Mac's performance cores (6 on an M2 Pro), so no recording waits on an efficiency core."),
+           "Threads that record the game's draw lists. WinMac's default is 8; ZverDVD uses the Mac's performance cores (6 on an M2 Pro), so no recording waits on an efficiency core.", def: "8"),
     Option("RCP_FAST", "Fast reciprocals", "1:On|0:Off",
-           "Compute and pixel shaders use the GPU's own reciprocal (positions stay exact). ZverDVD: GPU −1.0 to −1.5 ms, no visible change. Translates shaders again once."),
+           "Compute and pixel shaders use the GPU's own reciprocal (positions stay exact). ZverDVD: GPU −1.0 to −1.5 ms, no visible change. Translates shaders again once.", def: "Off"),
     Option("METAL_COPIES_IN_COMPUTE", "Copies in compute", "1:On|0:Off",
-           "Small buffer copies next to compute work run inside it, with no blit encoder between. ZverDVD: −0.46 ms of encoder gaps."),
+           "Small buffer copies next to compute work run inside it, with no blit encoder between. ZverDVD: −0.46 ms of encoder gaps.", def: "Off"),
     Option("METAL_TILE16", "Small tiles for small passes", "1:Up to 65,536 pixels|32768:Up to 32,768 pixels|16384:Up to 16,384 pixels",
-           "Small render targets use 16 × 16 tiles so more GPU cores work on them. ZverDVD: up to −0.4 ms a small pass on an M1 Max; the M2 Pro has 19 GPU cores, so the best limit may be lower."),
+           "Small render targets use 16 × 16 tiles so more GPU cores work on them. ZverDVD: up to −0.4 ms a small pass on an M1 Max; the M2 Pro has 19 GPU cores, so the best limit may be lower.", def: "Off"),
     Option("METAL_DETILE_BYTES", "Even texture work across threads", "1:On|0:Off",
-           "Texture uploads are shared among threads by the bytes they read, not by texture size, so one big texture does not hold the rest back. Fewer stutters while streaming."),
+           "Texture uploads are shared among threads by the bytes they read, not by texture size, so one big texture does not hold the rest back. Fewer stutters while streaming.", def: "Off"),
     Option("METAL_BG_REFRESH", "Texture refresh in the background", "1:On|0:Off",
-           "The check of which textures changed starts right after each frame is shown, on a thread of its own, instead of holding back the next frame's first GPU work. ZverDVD's biggest stutter fix. A texture the game redraws on the CPU may show one frame later."),
+           "The check of which textures changed starts right after each frame is shown, on a thread of its own, instead of holding back the next frame's first GPU work. ZverDVD's biggest stutter fix. A texture the game redraws on the CPU may show one frame later.", def: "Off"),
     Option("KEPT_MIPS_MB", "Kept texture levels (MB)", "512|1024|1536",
-           "How much already-read texture detail is kept to reuse when you come back to a place. ZverDVD uses 1024 on 32 GB Macs: fewer textures read again. More memory."),
+           "How much already-read texture detail is kept to reuse when you come back to a place. ZverDVD uses 1024 on 32 GB Macs: fewer textures read again. More memory.", def: "512"),
 ]
 private let commonOptions = quick + display + world + screenEffects + advancedGraphics + inputOptions + memoryOptions + zverdvdOptions
 let allOptions = commonOptions + compute + hybrid
