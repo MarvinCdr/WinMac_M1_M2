@@ -389,6 +389,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # hand-off to a Metal 3 command buffer it took before stalled for about 4 s, about every 10 minutes on Apple family
   # 10 (24 GB M5 Pro) and every few seconds on a 16 GB Mac (#452). In line: 40,499 frames on the M5 Pro without one;
   # not yet confirmed on a 16 GB Mac. WINMAC_METAL4_CMD=0 takes the Metal 3 queue.
+  # WINMAC_METAL_MESH_PULL=1 (from ZverDVD) is in the Metal 3 submit alone: it takes the Metal 3 queue unless asked.
+  [ "${WINMAC_METAL_MESH_PULL:-}" = 1 ] && d WINMAC_METAL4_CMD 0
   d WINMAC_METAL4_CMD 1
   d WINMAC_MTL4_BLIT_COALESCE 2
   d WINMAC_MTL4_FX 1
