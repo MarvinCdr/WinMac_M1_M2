@@ -961,6 +961,7 @@ impl MetalPipeline {
 /// `pixel` reads of its vertex (none: a pipeline without a pixel program), whose plain form is `plain`; `None` with
 /// the switch off, where every channel is read, and where the lean form is not translated, does not bind as the
 /// plain one or is no shorter.
+#[cfg(windows)]
 fn lean_form(ms: &Shader, plain: &Arc<super::Pulled>, pixel: Option<&Arc<Shader>>) -> Option<Arc<super::Pulled>> {
     if !super::pull_lean_reads() {
         return None;
@@ -1006,6 +1007,7 @@ fn lean_form(ms: &Shader, plain: &Arc<super::Pulled>, pixel: Option<&Arc<Shader>
 /// title's mesh outputs as they are, which is what the title's own pixel program reads. The draw binds the pixel
 /// stage as the pipeline has it, so the stand-in must bind alike: the same layout from the title's two programs as
 /// the pair gave, and the same bindings in the pixel program itself.
+#[cfg(windows)]
 fn unlinked_pixel<'a>(shaders: &'a [Arc<Shader>], ms: &Arc<Shader>, base: &MetalPipeline) -> Option<Option<&'a Arc<Shader>>> {
     let ps = shaders.iter().find(|s| s.stage == "pixel");
     let theirs = base.stages.iter().find(|(_, v)| *v == Visibility::Pixel).map(|(s, _)| s);
