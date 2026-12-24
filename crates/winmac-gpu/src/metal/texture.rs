@@ -163,6 +163,8 @@ pub(crate) struct MetalTexture {
     /// (`!tried`) texture because `live_slots == 0`; cleared on upload or
     /// `gpu_wrote`.
     skipped_dead_untried: AtomicBool,
+    /// `WINMAC_METAL_UPLOAD_QUEUE`: in [`UNTRIED`] for its first upload already ([`queue_first_upload`]).
+    queued_untried: AtomicBool,
     /// Set when `remove_slot` resets a non-`u8::MAX` `min_viewed_mip` on
     /// `live_slots == 0`.
     ever_reset_min_mip: AtomicBool,
@@ -1399,10 +1401,42 @@ fn add_slot_with(t: &Arc<MetalTexture>, viewed_mip: Option<u8>, hygiene: bool) -
         return queue_upload(t) || queued_mip;
     }
     if !t.tried.load(Ordering::Relaxed) && !t.gpu_written.load(Ordering::Relaxed) {
-        UNTRIED.lock().unwrap_or_else(|e| e.into_inner()).push(t.clone());
-        HAS_UNTRIED.store(true, Ordering::SeqCst);
+        queue_first_upload(t);
     }
     false
+}
+
+/// `WINMAC_METAL_UPLOAD_QUEUE`, or with it unset `WINMAC_METAL_STREAM_FAST` (read once).
+fn upload_queue_once() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = super::stream_fast_part("WINMAC_METAL_UPLOAD_QUEUE");
+        if on {
+            tracing::info!("WINMAC_METAL_UPLOAD_QUEUE: a texture waiting for its first upload is queued once, however many slots name it");
+        }
+        on
+    })
+}
+
+/// Queues `t`, viewed by a slot and never uploaded, for the upload before the next submission. With
+/// `WINMAC_METAL_UPLOAD_QUEUE` (from ZverDVD's `VICTORY_METAL_UPLOAD_QUEUE`, GPL-3.0, itself from macbox-gdk 960466e)
+/// once until the queue is taken ([`unqueued`]): a texture the world streams in is named by several slots in one
+/// heap sync, and each took the queue's lock and a place in it.
+fn queue_first_upload(t: &Arc<MetalTexture>) {
+    if upload_queue_once() && t.queued_untried.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    UNTRIED.lock().unwrap_or_else(|e| e.into_inner()).push(t.clone());
+    HAS_UNTRIED.store(true, Ordering::SeqCst);
+}
+
+/// `WINMAC_METAL_UPLOAD_QUEUE`: the queue's textures are taken (or given up for a look): each may be queued again.
+fn unqueued(taken: &[Arc<MetalTexture>]) {
+    if upload_queue_once() {
+        for t in taken {
+            t.queued_untried.store(false, Ordering::Release);
+        }
+    }
 }
 
 /// `WINMAC_METAL_LATE_ENTRIES`: queues the upload
@@ -1563,6 +1597,7 @@ pub(crate) fn refresh_untried(frame: u64, stream: &mut Stream) -> Vec<Staging> {
         let mut q = UNTRIED.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *q)
     };
+    unqueued(&todo);
     let mut work: Vec<DirtyWork> = Vec::new();
     // `WINMAC_METAL_LATE_ENTRIES`: copies queued as stale ([`queue_upload`]) too.
     let late = crate::descriptor::metal::late_entries();
@@ -1655,6 +1690,7 @@ fn refresh_viewed_as(frame: u64, stream: &mut Stream, background: bool) -> Vec<S
         Vec::new()
     } else if compact {
         let raw = std::mem::take(&mut *UNTRIED.lock().unwrap_or_else(|e| e.into_inner()));
+        unqueued(&raw);
         if hygiene {
             raw.into_iter()
                 .filter(|t| {
@@ -1675,7 +1711,9 @@ fn refresh_viewed_as(frame: u64, stream: &mut Stream, background: bool) -> Vec<S
             raw
         }
     } else {
-        UNTRIED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut given_up = UNTRIED.lock().unwrap_or_else(|e| e.into_inner());
+        unqueued(&given_up);
+        given_up.clear();
         Vec::new()
     };
     let sweep = !compact || frame.is_multiple_of(8) || TRACKERS_TAKEN.load(Ordering::Acquire) != TRACKERS_SWEPT.load(Ordering::Relaxed);
@@ -2587,6 +2625,7 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
         slot_mip: AtomicU64::new(MetalTexture::pack_slot_mip(0, u8::MAX)),
         uploaded_min_mip: AtomicU8::new(u8::MAX),
         skipped_dead_untried: AtomicBool::new(false),
+        queued_untried: AtomicBool::new(false),
         ever_reset_min_mip: AtomicBool::new(false),
         copied_unwatched: AtomicBool::new(false),
         last_used: AtomicU64::new(crate::frame::current()),
@@ -3488,26 +3527,35 @@ fn verify_page_hash(bytes: &[u8], previous: u64, fast: bool, hits: &mut u64) -> 
 /// must finish before its next, so eight lanes keep twice as many going as
 /// four did, which hashed 64 KiB pages about 1.6 times slower under Wine.
 fn hash_bytes_scalar(bytes: &[u8]) -> u64 {
-    const PRIME: u64 = 0x0100_0000_01b3;
-    let mut lanes = [
-        0xcbf2_9ce4_8422_2325u64,
-        0xaf63_dc4c_8601_ec8c,
-        0x9e37_79b9_7f4a_7c15,
-        0x517c_c1b7_2722_0a95,
-        0x2545_f491_4f6c_dd1d,
-        0x6a09_e667_f3bc_c908,
-        0xbb67_ae85_84ca_a73b,
-        0x3c6e_f372_fe94_f82b,
-    ];
+    let mut lanes = HASH_LANES;
     let mut nz = 0u64;
     let (blocks, rest) = bytes.as_chunks::<64>();
     for b in blocks {
         for (i, lane) in lanes.iter_mut().enumerate() {
             let w = u64::from_le_bytes(b[i * 8..][..8].try_into().unwrap());
             nz |= w;
-            *lane = (*lane ^ w).wrapping_mul(PRIME);
+            *lane = (*lane ^ w).wrapping_mul(HASH_PRIME);
         }
     }
+    hash_finish(&lanes, nz, rest)
+}
+
+const HASH_PRIME: u64 = 0x0100_0000_01b3;
+const HASH_LANES: [u64; 8] = [
+    0xcbf2_9ce4_8422_2325,
+    0xaf63_dc4c_8601_ec8c,
+    0x9e37_79b9_7f4a_7c15,
+    0x517c_c1b7_2722_0a95,
+    0x2545_f491_4f6c_dd1d,
+    0x6a09_e667_f3bc_c908,
+    0xbb67_ae85_84ca_a73b,
+    0x3c6e_f372_fe94_f82b,
+];
+
+/// [`hash_bytes_scalar`]'s end: the lanes folded, then the bytes after the
+/// last whole 64.
+fn hash_finish(lanes: &[u64; 8], mut nz: u64, rest: &[u8]) -> u64 {
+    const PRIME: u64 = HASH_PRIME;
     let mut h = lanes[0];
     for (i, &lane) in lanes.iter().enumerate().skip(1) {
         h = (h ^ lane.rotate_left(7 * i as u32)).wrapping_mul(PRIME);
@@ -3523,6 +3571,65 @@ fn hash_bytes_scalar(bytes: &[u8]) -> u64 {
         h = (h ^ u64::from(b)).wrapping_mul(PRIME);
     }
     if nz == 0 { 1 } else { h | 4 }
+}
+
+/// `WINMAC_METAL_HASH_ONE_PASS=1` (from ZverDVD's `VICTORY_METAL_HASH_ONE_PASS`, GPL-3.0, itself from macbox-gdk
+/// 960466e): [`hash_bytes`] of a subresource `sub` and, in the same read, of each of its `pages` (index, start, end
+/// in `sub`, in order, apart) pushed to `out`, where the pages were read and hashed again after the upload. The
+/// hashes are [`hash_bytes`]' own: pages that do not begin and end on 64 bytes of `sub`, or a build whose
+/// [`hash_bytes`] may take another way (arm64ec's AES), hash each part on its own.
+fn hash_sub_and_pages(sub: &[u8], pages: &[(usize, usize, usize)], out: &mut Vec<(usize, u64)>) -> u64 {
+    let fits = !cfg!(target_arch = "arm64ec")
+        && pages.iter().all(|&(_, lo, hi)| lo % 64 == 0 && hi % 64 == 0 && lo <= hi && hi <= sub.len())
+        && pages.windows(2).all(|w| w[0].2 <= w[1].1);
+    if !fits {
+        out.extend(pages.iter().map(|&(index, lo, hi)| (index, hash_bytes(&sub[lo..hi]))));
+        return hash_bytes(sub);
+    }
+    let step = |lanes: &mut [u64; 8], b: &[u8; 64]| -> u64 {
+        let mut nz = 0;
+        for (i, lane) in lanes.iter_mut().enumerate() {
+            let w = u64::from_le_bytes(b[i * 8..][..8].try_into().unwrap());
+            nz |= w;
+            *lane = (*lane ^ w).wrapping_mul(HASH_PRIME);
+        }
+        nz
+    };
+    let (mut whole, mut nz, mut at) = (HASH_LANES, 0u64, 0usize);
+    for &(index, lo, hi) in pages {
+        for b in sub[at..lo].as_chunks::<64>().0 {
+            nz |= step(&mut whole, b);
+        }
+        let (mut page, mut page_nz) = (HASH_LANES, 0u64);
+        for b in sub[lo..hi].as_chunks::<64>().0 {
+            for i in 0..8 {
+                let w = u64::from_le_bytes(b[i * 8..][..8].try_into().unwrap());
+                page_nz |= w;
+                whole[i] = (whole[i] ^ w).wrapping_mul(HASH_PRIME);
+                page[i] = (page[i] ^ w).wrapping_mul(HASH_PRIME);
+            }
+        }
+        nz |= page_nz;
+        out.push((index, hash_finish(&page, page_nz, &[])));
+        at = hi;
+    }
+    let (blocks, rest) = sub[at..].as_chunks::<64>();
+    for b in blocks {
+        nz |= step(&mut whole, b);
+    }
+    hash_finish(&whole, nz, rest)
+}
+
+/// `WINMAC_METAL_HASH_ONE_PASS`, or with it unset `WINMAC_METAL_STREAM_FAST` (`0` off, anything else on; read once).
+fn hash_one_pass() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = super::stream_fast_part("WINMAC_METAL_HASH_ONE_PASS");
+        if on {
+            tracing::info!("WINMAC_METAL_HASH_ONE_PASS: a first upload's page hashes are taken while its subresource is hashed");
+        }
+        on
+    })
 }
 
 /// Fast content hash of a subresource's tiled bytes: `1` if every byte is 0,
@@ -3905,6 +4012,7 @@ impl MetalTexture {
                         slot_mip: AtomicU64::new(MetalTexture::pack_slot_mip(0, 0)),
                         uploaded_min_mip: AtomicU8::new(0),
                         skipped_dead_untried: AtomicBool::new(false),
+                        queued_untried: AtomicBool::new(false),
                         ever_reset_min_mip: AtomicBool::new(false),
                         copied_unwatched: AtomicBool::new(false),
                         last_used: AtomicU64::new(0),
@@ -4749,6 +4857,11 @@ impl MetalTexture {
             let level = |n: u32, mip: u32| (n >> mip).max(1);
             let mut uploaded_any = false;
             let mut failed_subs: Vec<usize> = Vec::new();
+            // `WINMAC_METAL_HASH_ONE_PASS`: page hashes of first uploads by page (0: none taken), and the pages and
+            // hashes of one subresource.
+            let one_pass = is_tracked && hash_one_pass();
+            let mut first_page_hashes: Vec<u64> = Vec::new();
+            let (mut sub_pages, mut sub_hashes): (Vec<(usize, usize, usize)>, Vec<(usize, u64)>) = (Vec::new(), Vec::new());
             for (sub, band) in plan {
                 let (slice, mip) = (sub as u32 / mips, sub as u32 % mips);
                 let info = &layout.mips[mip as usize];
@@ -4801,7 +4914,29 @@ impl MetalTexture {
                     }
                 }
                 let (a, b) = span(sub);
-                let hash = hash_bytes(&tiled[a..b]);
+                let hash = if one_pass && first_upload_subs.contains(&sub) {
+                    // The pages wholly inside, as the record of page hashes below takes them.
+                    sub_pages.clear();
+                    sub_hashes.clear();
+                    for p in (memory + a) / page..(memory + b).div_ceil(page) {
+                        if p >= first_page && p - first_page < num_pages && !st.unmapped.contains(&p) {
+                            let (olo, ohi) = page_range(p - first_page);
+                            if olo >= a && ohi <= b {
+                                sub_pages.push((p - first_page, olo - a, ohi - a));
+                            }
+                        }
+                    }
+                    let hash = hash_sub_and_pages(&tiled[a..b], &sub_pages, &mut sub_hashes);
+                    if first_page_hashes.len() != num_pages {
+                        first_page_hashes.resize(num_pages, 0);
+                    }
+                    for &(pi, h) in &sub_hashes {
+                        first_page_hashes[pi] = h;
+                    }
+                    hash
+                } else {
+                    hash_bytes(&tiled[a..b])
+                };
                 if tried && st.hashes[sub] != 2 && st.hashes[sub] == hash {
                     continue;
                 }
@@ -4872,6 +5007,8 @@ impl MetalTexture {
                             if olo >= a && ohi <= b {
                                 st.page_hashes[pi] = if st.unmapped.contains(&p) {
                                     1
+                                } else if first_page_hashes.get(pi).is_some_and(|&h| h != 0) {
+                                    first_page_hashes[pi]
                                 } else {
                                     hash_bytes(&tiled[olo..ohi])
                                 };
@@ -4990,6 +5127,25 @@ mod tests {
     /// a value with bit 2 set, so never 0, 1 or 2), gives equal bytes one
     /// hash, and changes with one byte changed in any lane of a block, in
     /// the 8-byte words after the last block or in the bytes after those.
+    /// `WINMAC_METAL_HASH_ONE_PASS`: the subresource's and pages' hashes are
+    /// [`hash_bytes`]' own, with pages on and off 64 bytes and zero pages.
+    #[test]
+    fn hash_sub_and_pages_matches_hash_bytes() {
+        let mut data: Vec<u8> = (0..(3 * 4096 + 100)).map(|i| (i * 31 % 251) as u8).collect();
+        data[4096..8192].fill(0);
+        for pages in [
+            vec![(0usize, 0usize, 4096usize), (1, 4096, 8192), (2, 8192, 12288)],
+            vec![(5, 64, 4160), (6, 8192, 8192 + 640)],
+            vec![(7, 3, 4099)],
+            vec![],
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(hash_sub_and_pages(&data, &pages, &mut out), hash_bytes(&data));
+            let want: Vec<(usize, u64)> = pages.iter().map(|&(i, lo, hi)| (i, hash_bytes(&data[lo..hi]))).collect();
+            assert_eq!(out, want);
+        }
+    }
+
     #[test]
     fn page_hash_keeps_its_markers_and_sees_a_byte_change_anywhere() {
         for n in [1, 7, 8, 63, 64, 65, 71, 72, 127, 128, 4096, crate::watch::PAGE] {

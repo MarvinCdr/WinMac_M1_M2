@@ -113,6 +113,17 @@ pub(crate) fn on() -> bool {
     })
 }
 
+/// A part of `WINMAC_METAL_STREAM_FAST` (from ZverDVD's `VICTORY_METAL_STREAM_FAST`, GPL-3.0): on as its own
+/// variable `name` says where it is set (`0` off, anything else on), else as `WINMAC_METAL_STREAM_FAST` says
+/// (unset or `0`: off). Each caller reads it once.
+pub(crate) fn stream_fast_part(name: &str) -> bool {
+    let said = |v: Option<String>| v.is_some_and(|v| !v.trim().is_empty() && v.trim() != "0");
+    match std::env::var(name) {
+        Ok(v) => said(Some(v)),
+        Err(_) => said(std::env::var("WINMAC_METAL_STREAM_FAST").ok()),
+    }
+}
+
 /// The Metal device behind the bridge.
 pub(crate) struct Metal {
     bridge: Bridge,
