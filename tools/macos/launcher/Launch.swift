@@ -153,6 +153,8 @@ let zverdvdOptions = [
            "Compute and pixel shaders use the GPU's own reciprocal (positions stay exact). ZverDVD: GPU −1.0 to −1.5 ms, no visible change. Translates shaders again once.", def: "Off"),
     Option("NOFENCE", "Volumetric light without fences", "1:On|0:Off",
            "The 32 volumetric-light programs read the textures they write through read-only views, so the GPU waits less inside them. Same picture. ZverDVD: −0.75 ms in those programs. Translates them again once.", def: "Off"),
+    Option("METAL_CLAMP_NO_SPLIT", "Indirect work without encoder splits", "1:On|0:Off",
+           "On the Metal 3 queue, checked indirect dispatches follow a barrier instead of a new encoder (the Metal 4 queue's is WINMAC_MTL4_CLAMP_BARRIER). ZverDVD: neutral in play (−2.1 ms GPU in one bench, noise in another).", def: "Off"),
     Option("METAL_COPIES_IN_COMPUTE", "Copies in compute", "1:On|0:Off",
            "Small buffer copies next to compute work run inside it, with no blit encoder between. ZverDVD: −0.46 ms of encoder gaps.", def: "Off"),
     Option("METAL_TILE16", "Small tiles for small passes", "1:Up to 65,536 pixels|32768:Up to 32,768 pixels|16384:Up to 16,384 pixels",

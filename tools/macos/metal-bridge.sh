@@ -7120,8 +7120,22 @@ static NTSTATUS submit(void *p)
                             // processor waits on the MTLFence before reading clamped args
                             // from `scratch` (`MTLBarrierScopeBuffers` only orders shader
                             // buffer reads, not indirect dispatch fetches).
-                            END_COMPUTE
-                            COMPUTE
+                            // WINMAC_METAL_CLAMP_NO_SPLIT=1 (from ZverDVD's VICTORY_METAL_CLAMP_NO_SPLIT, GPL-3.0;
+                            // the Metal 4 queue's is WINMAC_MTL4_CLAMP_BARRIER) keeps the encoder and puts a buffer
+                            // barrier there instead; the clamp's bindings leave the cache.
+                            static int clamp_no_split = -1;
+                            if (clamp_no_split < 0) {
+                                const char *e = getenv("WINMAC_METAL_CLAMP_NO_SPLIT");
+                                clamp_no_split = e && e[0] && strcmp(e, "0") != 0;
+                                if (clamp_no_split) fprintf(stderr, "winmac_metal: WINMAC_METAL_CLAMP_NO_SPLIT=1: clamped indirect dispatches follow a buffer barrier, not a new encoder\n");
+                            }
+                            if (clamp_no_split) {
+                                [compute memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                                RESET_COMPUTE_CACHE();
+                            } else {
+                                END_COMPUTE
+                                COMPUTE
+                            }
                         }
                         off = clamped_at[k] ? clamped_at[k] : ~0ull;
                     }
