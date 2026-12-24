@@ -754,6 +754,9 @@ pub(crate) fn present(
     let Some(m) = super::metal() else {
         return;
     };
+    // `WINMAC_METAL_BG_REFRESH=1`: the next frame's look through the viewed textures begins now, beside the
+    // title's work up to its next submission (`upload_viewed` takes it).
+    super::texture::background::start(crate::frame::current() + 1);
     if !m.has_layer() || frame.is_multiple_of(super::REFIT) {
         flush_submits();
         note_present_on_submit(frame);
@@ -1362,6 +1365,17 @@ pub(crate) fn take_upload_ns() -> u64 {
 /// blank for a frame.
 fn upload_viewed() {
     let frame = crate::frame::current();
+    // `WINMAC_METAL_BG_REFRESH=1`: the look begun at the last present, waited for if it still runs. Its uploads go
+    // first, before this thread's own look and before the submission; it stands for the frame's whole look.
+    let bg_started = std::time::Instant::now();
+    let taken = match super::texture::background::take() {
+        Some((stream, staging)) => {
+            queue_uploads(stream, staging);
+            UPLOAD_NS.fetch_add(bg_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    };
     let full = {
         let mut s = state();
         if s.refreshed == frame {
@@ -1370,7 +1384,7 @@ fn upload_viewed() {
             s.refreshed = frame;
             true
         }
-    };
+    } && !taken;
     if !full
         && !super::texture::has_untried()
         && !crate::descriptor::metal::has_late()

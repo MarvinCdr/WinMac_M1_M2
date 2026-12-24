@@ -1638,9 +1638,16 @@ pub(crate) fn refresh_untried(frame: u64, stream: &mut Stream) -> Vec<Staging> {
 }
 
 pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
+    refresh_viewed_as(frame, stream, false)
+}
+
+/// [`refresh_viewed`]; `background` for the look begun at a present (`WINMAC_METAL_BG_REFRESH=1`,
+/// [`background`]): the textures bound since stay queued for the next submission's own look
+/// ([`refresh_untried`]).
+fn refresh_viewed_as(frame: u64, stream: &mut Stream, background: bool) -> Vec<Staging> {
     let compact = viewed_scan();
     let hygiene = mip_hygiene_on();
-    let queued: Vec<Arc<MetalTexture>> = if !HAS_UNTRIED.swap(false, Ordering::SeqCst) {
+    let queued: Vec<Arc<MetalTexture>> = if background || !HAS_UNTRIED.swap(false, Ordering::SeqCst) {
         Vec::new()
     } else if compact {
         let raw = std::mem::take(&mut *UNTRIED.lock().unwrap_or_else(|e| e.into_inner()));
@@ -5829,5 +5836,129 @@ mod tests {
         drop(tex);
         // SAFETY: allocation owned by this test.
         unsafe { VirtualFree(mem as *mut _, 0, MEM_RELEASE) };
+    }
+}
+
+/// mac: `WINMAC_METAL_BG_REFRESH=1` (off by default; from ZverDVD's `VICTORY_METAL_BG_REFRESH`): the frame's
+/// whole look through the viewed textures ([`refresh_viewed`]) begins at the present before, on a thread of its
+/// own, and the next submission takes what it recorded instead of looking itself.
+///
+/// Why: the look runs on the submitting thread before the frame's first submission (7.5-10 ms a frame on
+/// ZverDVD's M1 Max city run); between a present and the next submission the title simulates and records, and the
+/// look fits there.
+///
+/// What stays: a submission never goes before the uploads of the textures it may read. It first takes the
+/// background look (waiting for one still running) and queues its uploads, then looks at the textures bound since
+/// ([`refresh_untried`]). With no look to take, the frame's first submission looks itself, as without the switch.
+/// What changes: memory the title writes between the present and the next submission shows a frame later.
+pub(crate) mod background {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex, OnceLock};
+
+    use super::{Staging, Stream};
+
+    pub(crate) fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = std::env::var("WINMAC_METAL_BG_REFRESH").is_ok_and(|v| !v.is_empty() && v != "0");
+            if on {
+                tracing::info!("WINMAC_METAL_BG_REFRESH=1: the viewed textures are looked at from each present on, on a thread of its own");
+            }
+            on
+        })
+    }
+
+    enum Look {
+        Idle,
+        Asked(u64),
+        Running,
+        Done(Stream, Vec<Staging>),
+    }
+
+    static LOOK: Mutex<Look> = Mutex::new(Look::Idle);
+    static CHANGED: Condvar = Condvar::new();
+    /// Whether [`LOOK`] is anything but idle: [`take`]'s check without the lock.
+    static PENDING: AtomicBool = AtomicBool::new(false);
+
+    fn look() -> std::sync::MutexGuard<'static, Look> {
+        LOOK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The look's own detile threads: rayon's global pool serves the heap sync on the title's thread meanwhile.
+    fn pool() -> Option<&'static rayon::ThreadPool> {
+        static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+        POOL.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .thread_name(|i| format!("winmac metal refresh {i}"))
+                .build()
+                .ok()
+        })
+        .as_ref()
+    }
+
+    fn run() {
+        loop {
+            let frame = {
+                let mut state = look();
+                loop {
+                    if let Look::Asked(frame) = *state {
+                        *state = Look::Running;
+                        break frame;
+                    }
+                    state = CHANGED.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let mut stream = Stream::default();
+            let stagings = match pool() {
+                Some(pool) => pool.install(|| super::refresh_viewed_as(frame, &mut stream, true)),
+                None => super::refresh_viewed_as(frame, &mut stream, true),
+            };
+            *look() = Look::Done(stream, stagings);
+            CHANGED.notify_all();
+        }
+    }
+
+    /// At a present: asks for the look of frame `frame` (the one to come), unless one is still asked for, running
+    /// or not yet taken.
+    pub(crate) fn start(frame: u64) {
+        if !on() {
+            return;
+        }
+        static THREAD: OnceLock<bool> = OnceLock::new();
+        if !*THREAD.get_or_init(|| std::thread::Builder::new().name("winmac metal refresh".into()).spawn(run).is_ok()) {
+            return;
+        }
+        let mut state = look();
+        if matches!(*state, Look::Idle) {
+            *state = Look::Asked(frame);
+            PENDING.store(true, Ordering::Release);
+            CHANGED.notify_all();
+        }
+    }
+
+    /// Before a submission: the uploads a background look recorded, waiting for one that is running; `None` with
+    /// no look (one only asked for is called off: the caller looks itself).
+    pub(crate) fn take() -> Option<(Stream, Vec<Staging>)> {
+        if !PENDING.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut state = look();
+        loop {
+            match std::mem::replace(&mut *state, Look::Idle) {
+                Look::Idle | Look::Asked(_) => {
+                    PENDING.store(false, Ordering::Release);
+                    return None;
+                }
+                Look::Running => {
+                    *state = Look::Running;
+                    state = CHANGED.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+                Look::Done(stream, stagings) => {
+                    PENDING.store(false, Ordering::Release);
+                    return Some((stream, stagings));
+                }
+            }
+        }
     }
 }

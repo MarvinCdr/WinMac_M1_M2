@@ -148,6 +148,8 @@ let zverdvdOptions = [
            "Small render targets use 16 × 16 tiles so more GPU cores work on them. ZverDVD: up to −0.4 ms a small pass on an M1 Max; the M2 Pro has 19 GPU cores, so the best limit may be lower."),
     Option("METAL_DETILE_BYTES", "Even texture work across threads", "1:On|0:Off",
            "Texture uploads are shared among threads by the bytes they read, not by texture size, so one big texture does not hold the rest back. Fewer stutters while streaming."),
+    Option("METAL_BG_REFRESH", "Texture refresh in the background", "1:On|0:Off",
+           "The check of which textures changed starts right after each frame is shown, on a thread of its own, instead of holding back the next frame's first GPU work. ZverDVD's biggest stutter fix. A texture the game redraws on the CPU may show one frame later."),
     Option("KEPT_MIPS_MB", "Kept texture levels (MB)", "512|1024|1536",
            "How much already-read texture detail is kept to reuse when you come back to a place. ZverDVD uses 1024 on 32 GB Macs: fewer textures read again. More memory."),
 ]
