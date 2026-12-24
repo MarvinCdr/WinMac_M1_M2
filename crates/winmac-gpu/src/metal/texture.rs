@@ -229,6 +229,10 @@ pub(crate) struct MetalTexture {
     /// The frame the GPU last wrote it in, as a target or a copy's
     /// destination (`u64::MAX`: never).
     pub(crate) written: AtomicU64,
+    /// `WINMAC_METAL_MESH_PULL` ([`MetalTexture::depth_alone`]): as a depth
+    /// target, the frame after the first pass without colour targets used it
+    /// (0: none yet), or `u64::MAX` once a pass with colour targets has.
+    depth_use: AtomicU64,
     /// Out of `TEXTURES` (evicted, let go of or made again): an entry kept
     /// of a view of it (`crate::descriptor::metal`'s view caches) is not
     /// used again.
@@ -2595,6 +2599,7 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
         ready_since: AtomicU64::new(u64::MAX),
         twin: OnceLock::new(),
         written: AtomicU64::new(u64::MAX),
+        depth_use: AtomicU64::new(0),
         evicted: AtomicBool::new(false),
         reset_orphan: AtomicBool::new(false),
         pool,
@@ -3107,6 +3112,25 @@ pub(crate) fn keep_all_mips(t: &MetalTexture) {
 }
 
 impl MetalTexture {
+    /// `WINMAC_METAL_MESH_PULL` with position invariance
+    /// (`crate::pipeline::pull_invariant`): notes a pass's use of this as its
+    /// depth target (`colours`: the pass has colour targets) and answers
+    /// whether a mesh draw into it may be pulled: only into a depth target no
+    /// pass with colour targets has drawn to, first used two frames ago or
+    /// more (so a G-buffer pass that tests equal against a depth pre-pass,
+    /// which comes after it in the frame, has been seen first). From ZverDVD.
+    pub(crate) fn depth_alone(&self, colours: bool) -> bool {
+        if colours {
+            self.depth_use.store(u64::MAX, Ordering::Relaxed);
+            return false;
+        }
+        let now = crate::frame::current() + 1;
+        match self.depth_use.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) | Err(u64::MAX) => false,
+            Err(first) => now >= first + 2,
+        }
+    }
+
     /// Out of `TEXTURES`: a kept entry of a view of it is not used again.
     pub(crate) fn is_evicted(&self) -> bool {
         self.evicted.load(Ordering::Acquire)
@@ -3893,6 +3917,7 @@ impl MetalTexture {
                         ready_since: AtomicU64::new(u64::MAX),
                         twin: OnceLock::new(),
                         written: AtomicU64::new(u64::MAX),
+                        depth_use: AtomicU64::new(0),
                         evicted: AtomicBool::new(false),
                         reset_orphan: AtomicBool::new(false),
                         pool: None,
@@ -5500,6 +5525,7 @@ mod tests {
             ready_since: AtomicU64::new(u64::MAX),
             twin: OnceLock::new(),
             written: AtomicU64::new(u64::MAX),
+            depth_use: AtomicU64::new(0),
             evicted: AtomicBool::new(false),
             reset_orphan: AtomicBool::new(false),
             pool: None,
@@ -5569,6 +5595,7 @@ mod tests {
             ready_since: AtomicU64::new(u64::MAX),
             twin: OnceLock::new(),
             written: AtomicU64::new(u64::MAX),
+            depth_use: AtomicU64::new(0),
             evicted: AtomicBool::new(false),
             reset_orphan: AtomicBool::new(false),
             pool: None,

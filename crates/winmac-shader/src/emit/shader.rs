@@ -69,6 +69,24 @@ pub const ROOT_CBV_SPACE: u32 = 1;
 /// the buffer view at view-heap index `i` ([`VIEW_STRIDE_BITS`]), with
 /// [`VIEW_INTEGER`] and [`VIEW_SIGNED`] for typed views of integer formats.
 pub const VIEW_STRIDES: u8 = 255;
+/// Mac (`emit::Options::mesh_pull`, from ZverDVD's `VICTORY_METAL_MESH_PULL`):
+/// the root SRV in [`ROOT_CBV_SPACE`] with the draw's record, which the host
+/// writes before the program runs: dword 0 the byte in the scratch ring of
+/// the draw's first vertex, dword 1 that of its first primitive's indices,
+/// dword 2 the draw's first vertex counted in vertices from the ring's
+/// start. (Not ZverDVD's 253: here t252 and t253 are `shader_replace`'s
+/// tables, t248 to t251 the ray structures.)
+pub const PULL_RECORD: u8 = 247;
+/// Mac (`emit::Options::mesh_pull`): the scratch ring, in
+/// [`ROOT_CBV_SPACE`]: the root UAV the compute form writes its vertices
+/// and indices to, and the root SRV its vertex program reads them from.
+pub const PULL_RING: u8 = 246;
+/// Mac (`emit::Options::mesh_pull`): the bytes of a primitive's three
+/// indices in the scratch ring.
+pub const PULL_INDEX_BYTES: u32 = 12;
+/// Mac (`emit::Options::mesh_pull`): the part of a compute form's container
+/// that holds its vertex program (`emit::pull_parts`).
+pub const PULL_PART: [u8; 4] = *b"VPUL";
 /// The bits of a view-stride table dword holding the stride.
 pub const VIEW_STRIDE_BITS: u32 = (1 << VIEW_GAP_SHIFT) - 1;
 /// Where, in a view-stride table dword, the gap of a typed buffer view sits

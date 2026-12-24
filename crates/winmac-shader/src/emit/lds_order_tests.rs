@@ -50,6 +50,7 @@ const ORDER: Mac = Mac {
     ray_strict: false,
     nan_bits: false,
     rcp_fast: false,
+    mesh_pull: false,
     halves_order: false,
     fast_math: false,
     fast_first: false,

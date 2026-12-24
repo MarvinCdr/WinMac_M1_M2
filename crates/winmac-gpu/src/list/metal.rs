@@ -1267,7 +1267,12 @@ impl Recording {
                         Some(Root::View(a)) => Some(*a),
                         _ => None,
                     });
+                    // `WINMAC_METAL_MESH_PULL`: a pull compute form's record and scratch ring (root SRV
+                    // t247, root UAV u246), which the bridge writes at submission (`Stream::pull_args`).
+                    let pull_slot = (matches!(param.kind, ParamKind::Srv) && title_slot == Some(winmac_shader::emit::PULL_RECORD))
+                        || (matches!(param.kind, ParamKind::Uav) && title_slot == Some(winmac_shader::emit::PULL_RING));
                     let gpu = match slot_addr {
+                        _ if pull_slot => 0,
                         _ if strides => self.view_twin().and_then(|t| t.strides()).unwrap_or(0),
                         _ if lists.is_some() => lists.unwrap_or(0),
                         _ if structure.is_some() => structure.unwrap_or(0),
@@ -1628,6 +1633,14 @@ impl Recording {
         if let Some((_, ref t, _, _, _, _, writes)) = depth {
             self.use_depth_twin(t, crate::metal::texture::DEPTH, writes);
         }
+        // `WINMAC_METAL_MESH_PULL` with position invariance: every pass's use
+        // of its depth target is noted (`Recording::pull_variant`).
+        if crate::pipeline::mesh_pull()
+            && crate::pipeline::pull_invariant()
+            && let Some((_, t, ..)) = depth.as_ref()
+        {
+            let _ = t.depth_alone(color_meta.iter().any(Option::is_some));
+        }
         let mut depth = depth.map(|(a, t, dims, slice_count, view_format, stencil, _)| {
             size = smallest(size, dims);
             let eff_layers = if t.kind == crate::metal::texture::kind::THREE && a.slice > 0 { 1 } else { slice_count };
@@ -1786,7 +1799,53 @@ impl Recording {
     /// expands per-vertex input-layout rectangle buffers (`p.rect_inputs`) into shared
     /// Metal staging buffers for a triangle-list draw of `rects * 6` vertices from 0.
     fn bind_draw_rects(&mut self, expand: Option<(u32, u32)>) -> Option<&'static crate::pipeline::metal::MetalPipeline> {
+        self.bind_draw_with(expand, false).map(|(p, _)| p)
+    }
+
+    /// [`Recording::bind_draw`] for a mesh draw; `pullable`: the draw has a
+    /// shape the pull path takes (direct with groups in x alone, indirect of
+    /// one record without a count). The second value is true for a pulled
+    /// draw (`WINMAC_METAL_MESH_PULL`): then the pull variant's render
+    /// pipeline is bound and the mesh stage gets the compute form's arguments
+    /// (`Stream::pull_args`) in place of its own.
+    fn bind_mesh(&mut self, pullable: bool) -> Option<(&'static crate::pipeline::metal::MetalPipeline, bool)> {
+        self.bind_draw_with(None, pullable)
+    }
+
+    /// `WINMAC_METAL_MESH_PULL`: the bound mesh pipeline's pull variant, if a
+    /// draw to the bound targets may be pulled: any targets where mesh and
+    /// compute programs give the same positions, else only a depth target no
+    /// pass with a colour target draws to (`crate::pipeline::pull_invariant`,
+    /// `MetalTexture::depth_alone`).
+    fn pull_variant(&mut self) -> Option<&'static crate::pipeline::metal::PullPipeline> {
+        if !crate::pipeline::mesh_pull() {
+            return None;
+        }
+        let pull = crate::pipeline::metal_pull(self.pipeline as This)?;
+        if crate::pipeline::pull_invariant() {
+            let colours = self.colors.iter().any(Option::is_some);
+            let (_, t, ..) = attachment(&self.depth?, true)?;
+            if !t.depth_alone(colours) {
+                return None;
+            }
+        }
+        Some(pull)
+    }
+
+    /// [`Recording::bind_draw_rects`], and with `pullable` [`Recording::bind_mesh`].
+    fn bind_draw_with(
+        &mut self,
+        expand: Option<(u32, u32)>,
+        pullable: bool,
+    ) -> Option<(&'static crate::pipeline::metal::MetalPipeline, bool)> {
         let p = crate::pipeline::metal_pipeline(self.pipeline as This).filter(|p| !p.compute)?;
+        // (Not a pipeline whose draws `WINMAC_WIRE_OVERLAY` keeps: they are kept with the mesh stage's own
+        // arguments.)
+        let mut pull = if crate::pipeline::mesh_pull() && pullable && p.mesh && p.grid_plain.is_none() && !p.has_wire_overlay() {
+            self.pull_variant()
+        } else {
+            None
+        };
         self.pending_twin_uses.clear();
         let heaps = self.heap_handles();
         let n_stages = p.stages.len();
@@ -1809,7 +1868,13 @@ impl Recording {
             };
             let entry = &mut stages[i];
             entry.0 = stage;
-            if !self.arguments_into(p, i, false, &mut entry.1, &mut entry.2) {
+            // A pulled draw: the compute form's arguments for the mesh
+            // stage's (the same resources, from the graphics roots).
+            let made = match pull {
+                Some(q) if stage == RenderStage::Mesh => self.arguments_into(&q.compute, 0, false, &mut entry.1, &mut entry.2),
+                _ => self.arguments_into(p, i, false, &mut entry.1, &mut entry.2),
+            };
+            if !made {
                 ok_stages = false;
                 break;
             }
@@ -1821,6 +1886,20 @@ impl Recording {
         if !self.pass() {
             self.stage_args = stages;
             return None;
+        }
+        // Not into targets of other formats than the title's pipeline names (`MetalPipeline::handle_for`): the
+        // pull variant is made for those alone. The mesh stage's own arguments then, as without.
+        if pull.is_some() && p.handle_for(&self.pass_formats) != p.handle {
+            pull = None;
+            for i in 0..n_stages {
+                if stages[i].0 == RenderStage::Mesh {
+                    let entry = &mut stages[i];
+                    if !self.arguments_into(p, i, false, &mut entry.1, &mut entry.2) {
+                        self.stage_args = stages;
+                        return None;
+                    }
+                }
+            }
         }
         self.pass_writes |= p.writes;
         // Prepare any expanded rectangle vertex buffers before writing into stream.
@@ -1857,7 +1936,10 @@ impl Recording {
             }
         }
         let s = &mut self.current.stream;
-        let rpipe = plain.unwrap_or_else(|| p.handle_for(&self.pass_formats));
+        let rpipe = match pull {
+            Some(q) => q.render,
+            None => plain.unwrap_or_else(|| p.handle_for(&self.pass_formats)),
+        };
         if self.pass_rpipe != Some((rpipe, p.depth)) {
             s.render_pipeline(rpipe, p.depth);
             self.pass_rpipe = Some((rpipe, p.depth));
@@ -1936,7 +2018,12 @@ impl Recording {
         }
         let s = &mut self.current.stream;
         for (stage, args, fixes) in &stages[..n_stages] {
-            s.args(*stage, heaps, args);
+            match pull {
+                Some(q) if *stage == RenderStage::Mesh => {
+                    s.pull_args(heaps, args, q.record_at, q.ring_at, q.compute.handle, q.stride, q.compute.threads)
+                }
+                _ => s.args(*stage, heaps, args),
+            }
             s.fix_bytes(fixes);
         }
         self.stage_args = stages;
@@ -1946,7 +2033,7 @@ impl Recording {
         {
             crate::ambient_estimate::metal_sky_drawn(sky.resource);
         }
-        Some(p)
+        Some((p, pull.is_some()))
     }
 
     /// ActivateRays normally initializes this buffer before EvaluateRayRequests
@@ -2601,9 +2688,10 @@ extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
     super::count_draw();
     super::count_masked(this);
     with(this, |r| {
-        if let Some(p) = r.bind_draw().filter(|p| p.mesh) {
+        if let Some((p, pulled)) = r.bind_mesh(y == 1 && z == 1 && x <= 65535).filter(|(p, _)| p.mesh) {
             let emit = |s: &mut crate::metal::Stream| s.draw_mesh([x, y, z], p.threads);
-            if !r.capture_wire(p, &emit) {
+            // (A pulled draw is not kept: its pipeline has no overlay variant, `Recording::bind_draw_with`.)
+            if pulled || !r.capture_wire(p, &emit) {
                 emit(&mut r.current.stream);
             }
         }
@@ -4186,7 +4274,9 @@ impl Recording {
             },
             _ => None,
         };
-        let Some(p) = self.bind_draw() else { return true };
+        // `WINMAC_METAL_MESH_PULL`: a mesh draw of one record without a count may run as its pipeline's pull
+        // variant (the bridge reads the record's groups on the GPU).
+        let Some((p, _)) = self.bind_mesh(kind == 3 && counted.is_none() && max == 1) else { return true };
         let what = match (kind, geometry, primitive, index) {
             (0, Some(sizes), _, _) => Indirect::Geometry { sizes, indices: None },
             (1, Some(sizes), _, Some((_, _, gpu, wide, _, _))) => {

@@ -665,6 +665,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And a mesh program's compute form with its vertex program (`WINMAC_METAL_MESH_PULL`); off, nothing.
+    let key = if options.mesh_pull {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"mesh pull");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And first-lane reads of values the same in every lane taken as the lane's own
     // (`WINMAC_UNIFORM_FIRST=1`); off, nothing.
     let key = if options.uniform_first {
@@ -896,6 +905,9 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         ray_strict: crate::mac_switches::ray_strict(),
         nan_bits: crate::mac_switches::nan_bits(),
         rcp_fast: crate::mac_switches::rcp_fast(),
+        // Only for a mesh pipeline's pull variant, which asks for it
+        // (`crate::pipeline::translate_pull`).
+        mesh_pull: false,
         halves_order: false,
         shader_clean: crate::mac_switches::shader_clean(),
         fast_math: crate::mac_switches::fast_math(),
@@ -1653,6 +1665,7 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { native_f16: true, ..off }));
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { fast_minmax: true, ..off }));
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { rcp_fast: true, ..off }));
+        assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { mesh_pull: true, ..off }));
         let fast = winmac_shader::emit::Options { fast_math: true, fast_flush: true, ..off };
         assert_ne!(translation_build(fast), translation_build(winmac_shader::emit::Options { fast_minmax: true, ..fast }));
     }

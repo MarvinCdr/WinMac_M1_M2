@@ -96,6 +96,8 @@ pub(crate) enum Kind {
     RainResolve = 48,
     /// `WINMAC_CONES_SMOOTH`: smooths the contact darkening right after its pass ([`Stream::smooth_cones`]).
     SmoothCones = 49,
+    /// `WINMAC_METAL_MESH_PULL`: the mesh stage's arguments of a pulled draw ([`Stream::pull_args`]).
+    PullArgs = 46,
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -910,6 +912,33 @@ impl Stream {
         let at = self.keep(arguments);
         self.patches.push((self.words.len() + 2, at));
         self.push(Kind::Args, &[stage as u64, 0, arguments.len() as u64, heaps.0, heaps.1]);
+    }
+
+    /// `WINMAC_METAL_MESH_PULL` (`crate::pipeline::metal::PullPipeline`): in place of
+    /// the mesh stage's [`Stream::args`] for the mesh draw that follows (direct,
+    /// or indirect of one record without a count): the compute form's root
+    /// arguments, with the place of the draw's record and of the scratch ring
+    /// in them (bytes in, which the bridge writes), its pipeline, the bytes of a
+    /// vertex in the ring and its thread group. The bridge runs the draw's
+    /// groups with them before the pass and the draw as an indexed one of the
+    /// pass's pipeline (the pull variant's render pipeline).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pull_args(
+        &mut self,
+        heaps: (Handle, Handle),
+        arguments: &[u8],
+        record_at: u64,
+        ring_at: u64,
+        compute: Handle,
+        stride: u64,
+        threads: [u64; 3],
+    ) {
+        let at = self.keep(arguments);
+        self.patches.push((self.words.len() + 1, at));
+        self.push(
+            Kind::PullArgs,
+            &[0, arguments.len() as u64, heaps.0, heaps.1, record_at, ring_at, compute, stride, threads[0], threads[1], threads[2]],
+        );
     }
 
     /// Non-indexed draw: `MTLPrimitiveType`, first vertex, vertices,

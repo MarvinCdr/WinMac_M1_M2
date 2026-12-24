@@ -48,6 +48,9 @@ pub(crate) struct Pending {
     made: OnceLock<Option<HostPipeline>>,
     /// The Metal pipeline (`WINMAC_GPU=metal`), made where `made` is.
     metal: OnceLock<Option<super::metal::MetalPipeline>>,
+    /// Its pull variant (`WINMAC_METAL_MESH_PULL`, `super::mesh_pull`), made
+    /// with `metal` and set before `made`.
+    pull: OnceLock<Option<super::metal::PullPipeline>>,
     /// A pass over the screen (see [`screen`]).
     screen: bool,
     /// Its shader named by `WINMAC_SKIP_PIPELINES`, if one is: it has no
@@ -96,6 +99,7 @@ impl Pending {
             first_wait_frame: AtomicU64::new(u64::MAX),
             made,
             metal: OnceLock::new(),
+            pull: OnceLock::new(),
             skipped_shader,
             used: AtomicBool::new(false),
         }
@@ -126,6 +130,20 @@ impl Pending {
                 "metal pipeline made"
             );
             let _ = self.metal.set(made);
+            // (Also after an early start: its programs may not be in the IR
+            // cache yet, and the variant is made once.)
+            if super::mesh_pull()
+                && let Some(Some(base)) = self.metal.get()
+                && base.mesh
+            {
+                let pull = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    super::metal::PullPipeline::new(&self.shaders, self.graphics.as_deref(), base)
+                }))
+                .ok()
+                .flatten();
+                tracing::debug!(shaders = ?self.shaders, made = pull.is_some(), "metal mesh-pull pipeline made");
+                let _ = self.pull.set(pull);
+            }
             let _ = self.made.set(None);
         }
         self.made.get_or_init(|| {
@@ -391,6 +409,11 @@ fn wait_compute(waits: &Mutex<(u64, Duration)>, p: &Pending, frame: u64, allowan
 pub(crate) fn ready_metal(p: &Arc<Pending>) -> Option<&super::metal::MetalPipeline> {
     let _ = ready(p);
     p.metal.get()?.as_ref()
+}
+
+/// `p`'s pull variant (`WINMAC_METAL_MESH_PULL`), once made.
+pub(crate) fn ready_pull(p: &Arc<Pending>) -> Option<&super::metal::PullPipeline> {
+    p.pull.get()?.as_ref()
 }
 
 /// Starts making `p` now, without waiting for it.

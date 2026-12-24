@@ -268,6 +268,13 @@ impl Shader {
                                 && winmac_shader::emit::mesh_outputs(&t.host.dxil)
                                     .is_some_and(|o| o.bytes() > link_mesh_over()))
                     });
+                    // mac (`WINMAC_METAL_MESH_PULL`): and a mesh shader's whose compute
+                    // form is translated from it ([`translate_pull`]).
+                    #[cfg(windows)]
+                    let keep = keep
+                        || (mesh_pull()
+                            && self.stage == "mesh"
+                            && done.0.as_ref().is_ok_and(|t| winmac_shader::emit::mesh_pullable(&t.host.dxil)));
                     if !keep && !metal::keep_glass_source(self) {
                         *container = Vec::new();
                     }
@@ -879,6 +886,141 @@ pub(crate) fn metal_pipeline<'a>(this: This) -> Option<&'a metal::MetalPipeline>
         return None;
     }
     make::ready_metal(&pipeline(this).host)
+}
+
+/// `WINMAC_METAL_MESH_PULL=1` (Metal path, off by default; from ZverDVD's
+/// `VICTORY_METAL_MESH_PULL`, GPL-3.0): a mesh pipeline whose mesh program
+/// writes a position and elements without a system value also gets a pull
+/// variant (`metal::PullPipeline`): the mesh program as a compute program
+/// that writes its vertices and indices to a scratch ring before the pass
+/// (`winmac_shader::emit::Options::mesh_pull`), and an indexed draw in the
+/// pass of a vertex program that reads them back, with the title's pixel
+/// program. An M1 or M2 has no mesh shading in its GPU: Metal runs the mesh
+/// stage as a hidden compute pass before the rasteriser, per pass and per
+/// draw (ZverDVD measured frame -7.4 ms, GPU -8.8 ms on an M1 Max). Draws
+/// without a variant (clip distances, linked pairs, glass, refused
+/// pipelines) stay mesh draws; with the converter's position invariance on
+/// ([`pull_invariant`], the default here) so do draws to depth targets that
+/// passes with colour targets draw to. The Metal 3 command queue only: with
+/// `WINMAC_METAL4_CMD=1` it stays off (said once).
+#[cfg(windows)]
+pub(crate) fn mesh_pull() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = crate::metal::on() && std::env::var("WINMAC_METAL_MESH_PULL").is_ok_and(|v| v.trim() == "1");
+        // shortcut: no pulled draws on the Metal 4 queue (the bridge has them in its Metal 3 submit
+        // only); port them to mtl4-cmd-submit.h if the pull pays off on the Metal 3 queue.
+        let mtl4 = std::env::var("WINMAC_METAL4_CMD").is_ok_and(|v| v == "1");
+        if asked && mtl4 {
+            tracing::warn!("WINMAC_METAL_MESH_PULL=1 is left off: it needs the Metal 3 queue (WINMAC_METAL4_CMD=0)");
+        }
+        let on = asked && !mtl4;
+        if on {
+            tracing::info!(
+                invariant = pull_invariant(),
+                ahead = std::env::var("WINMAC_METAL_MESH_PULL_AHEAD").is_ok_and(|v| v.trim() == "1"),
+                "WINMAC_METAL_MESH_PULL=1: mesh draws run as compute before the pass and an indexed draw in it (invariant: only into depth targets no colour pass draws to; WINMAC_METAL_IR_FLAGS without 16 lifts that)"
+            );
+        }
+        on
+    })
+}
+
+/// `WINMAC_METAL_MESH_PULL`: whether the converter keeps positions invariant
+/// (`WINMAC_METAL_IR_FLAGS` unset, as by default, or with bit 16). Then a
+/// vertex program's positions may differ in the last bits from the mesh
+/// program's, and a depth target that a pass with colour targets draws to
+/// again (an equal-depth test) would fight; only depth targets no such pass
+/// uses get pulled draws (`crate::metal::MetalTexture::depth_alone`).
+#[cfg(windows)]
+pub(crate) fn pull_invariant() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let mask = std::env::var("WINMAC_METAL_IR_FLAGS").ok().and_then(|v| {
+            let v = v.trim().to_ascii_lowercase();
+            match v.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16).ok(),
+                None if v.len() > 1 && v.starts_with('0') => u64::from_str_radix(&v[1..], 8).ok(),
+                None => v.parse().ok(),
+            }
+        });
+        mask.is_none_or(|m| m & 16 != 0)
+    })
+}
+
+/// `WINMAC_METAL_MESH_PULL`: the pull variant of a mesh pipeline, once made
+/// (by the worker that makes the pipeline); `None` before that, for other
+/// pipelines and where it is refused.
+#[cfg(windows)]
+pub(crate) fn metal_pull<'a>(this: This) -> Option<&'a metal::PullPipeline> {
+    if this.is_null() {
+        return None;
+    }
+    make::ready_pull(&pipeline(this).host)
+}
+
+/// `WINMAC_METAL_MESH_PULL`: a mesh shader's compute form
+/// (`winmac_shader::emit::Options::mesh_pull`) and the vertex program that
+/// reads what it writes.
+#[cfg(windows)]
+pub(crate) struct Pulled {
+    pub(crate) compute: Arc<Shader>,
+    /// The vertex program's container (no root signature yet) and the bytes
+    /// of a vertex in the scratch ring.
+    pub(crate) vertex: Vec<u8>,
+    pub(crate) stride: u32,
+}
+
+/// `WINMAC_METAL_MESH_PULL`: mesh shader `ms` translated as a compute
+/// program with its vertex program; `None` where its outputs have no such
+/// form, its container is gone or that fails. Once a shader.
+#[cfg(windows)]
+pub(crate) fn translate_pull(ms: &Shader) -> Option<Arc<Pulled>> {
+    static PULL: Mutex<Option<HashMap<[u8; 32], Option<Arc<Pulled>>>>> = Mutex::new(None);
+    if let Some(hit) = PULL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&ms.full_hash)) {
+        return hit.clone();
+    }
+    let base = ms.translated()?;
+    let result = if !winmac_shader::emit::mesh_pullable(&base.host.dxil) {
+        None
+    } else {
+        let mut container = ms.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if container.is_empty()
+            && let (Some(full), Some(dir)) = (ms.spilled.get(), SPILL_DIR.get())
+        {
+            container = crate::read_file(&spill_path(dir, full)).unwrap_or_default();
+        }
+        // The same options the mesh program was translated with, plus the pull.
+        let mut options = ms
+            .options
+            .or_else(|| lighting_options(ms.stage, &ms.hash))
+            .unwrap_or_else(crate::shader_cache::runtime_options);
+        options.mesh_pull = true;
+        if container.is_empty() {
+            tracing::info!(mesh = %ms.hash, "mesh pull: the container is gone; no pull variant");
+            None
+        } else {
+            let (host, from_cache) = crate::shader_cache::host_shader_with(&container, options);
+            let made = host.and_then(|mut host| {
+                let (stride, vertex, compute) =
+                    winmac_shader::emit::pull_parts(&host.dxil).ok_or_else(|| "no vertex program in the compute form".to_string())?;
+                host.dxil = compute;
+                Ok((with_resources(&container, host)?, vertex, stride))
+            });
+            match made {
+                Ok((t, vertex, stride)) => {
+                    tracing::debug!(mesh = %ms.hash, from_cache, stride, "mesh pull: compute form translated");
+                    Some(Arc::new(Pulled { compute: ms.with_translation(t), vertex, stride }))
+                }
+                Err(e) => {
+                    tracing::info!(mesh = %ms.hash, error = %e, "mesh pull: compute form not translated; no pull variant");
+                    None
+                }
+            }
+        }
+    };
+    PULL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(ms.full_hash, result.clone());
+    result
 }
 
 /// How a dispatch counted in threads (`DispatchX` with flag 0x20) runs

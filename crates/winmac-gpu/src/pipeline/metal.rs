@@ -927,6 +927,164 @@ impl MetalPipeline {
     }
 }
 
+/// `WINMAC_METAL_MESH_PULL` (`super::mesh_pull`; from ZverDVD's
+/// `VICTORY_METAL_MESH_PULL`, GPL-3.0): a mesh pipeline's pull variant. Its
+/// mesh draws run as `compute` before their pass, which writes each thread's
+/// vertex and its primitive's indices to the bridge's scratch ring, and as an
+/// indexed draw of `render` in the pass.
+#[cfg(windows)]
+pub(crate) struct PullPipeline {
+    /// The mesh program as a compute pipeline, with its own layout (one
+    /// stage, visible to all; its arguments are made from the graphics
+    /// roots, as the mesh stage's are).
+    pub(crate) compute: MetalPipeline,
+    /// The vertex program that reads the ring (its one root argument, the
+    /// ring's address, is the bridge's to bind) with the title pipeline's
+    /// pixel program (its container and arguments unchanged) and targets.
+    pub(crate) render: Handle,
+    /// Where the compute program's root arguments hold the address of the
+    /// draw's record and of the scratch ring (bytes in), which the bridge
+    /// writes.
+    pub(crate) record_at: u64,
+    pub(crate) ring_at: u64,
+    /// The bytes of a vertex in the ring.
+    pub(crate) stride: u64,
+}
+
+#[cfg(windows)]
+impl Drop for PullPipeline {
+    // As `MetalPipeline`'s: lists recorded or running may still use it.
+    fn drop(&mut self) {
+        if self.render != 0 {
+            crate::metal::memory::bury(self.render);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl PullPipeline {
+    /// The pull variant of mesh pipeline `base` (made from `shaders` and
+    /// `g`); `None` for a mesh program whose outputs have no compute form
+    /// (clip distances, per-primitive outputs), a pipeline made of a linked
+    /// pair or with a replaced program (its pixel program reads what the
+    /// title's mesh program does not write as it is), one with a geometry
+    /// program, the conservative grid or `WINMAC_GLASS_LIMIT`'s pixel
+    /// program, and where a pipeline is refused.
+    pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, base: &MetalPipeline) -> Option<PullPipeline> {
+        let m = crate::metal::metal()?;
+        g?;
+        if !base.mesh || base.geometry.is_some() || base.grid_plain.is_some() {
+            return None;
+        }
+        let ms = shaders.iter().find(|s| s.stage == "mesh")?;
+        if !base.stages.first().is_some_and(|(s, _)| Arc::ptr_eq(s, ms)) {
+            return None;
+        }
+        let src = base.variant_src.as_ref().filter(|s| s.glass.is_none() && s.geometry.is_none())?;
+        let pulled = super::translate_pull(ms)?;
+        let pull = pulled.compute.clone();
+        let host = &pull.translated()?.host;
+        let layout = layout(&[(host, Visibility::All)], true, true);
+        use winmac_shader::emit::root::ParamKind;
+        let (mut off, mut record_at, mut ring_at) = (0u64, None, None);
+        for (index, param) in layout.root.params.iter().enumerate() {
+            let index = index as u32;
+            match param.kind {
+                ParamKind::Constants { dwords } => off += u64::from(dwords) * 4,
+                kind => {
+                    // (8-byte entries at 8-byte offsets, as the arguments are laid out.)
+                    off = off.next_multiple_of(8);
+                    let binding = &layout.stages[0];
+                    let slot = |list: &[(u8, u32)]| list.iter().find(|(_, at)| *at == index).map(|(slot, _)| *slot);
+                    if matches!(kind, ParamKind::Srv) && slot(&binding.root_srvs) == Some(winmac_shader::emit::PULL_RECORD) {
+                        record_at = Some(off);
+                    }
+                    if matches!(kind, ParamKind::Uav) && slot(&binding.root_uavs) == Some(winmac_shader::emit::PULL_RING) {
+                        ring_at = Some(off);
+                    }
+                    off += 8;
+                }
+            }
+        }
+        let (Some(record_at), Some(ring_at)) = (record_at, ring_at) else {
+            tracing::warn!(?shaders, "metal: mesh pull: the compute form binds no record or ring");
+            return None;
+        };
+        let container = match with_root_signature(&host.dxil, &layout.root.for_stage(Visibility::All).serialize()) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(error = %e, ?shaders, "metal: mesh pull: the compute form would not take its root signature");
+                return None;
+            }
+        };
+        let made = match m.compute_pipeline(&container) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(error = %e, ?shaders, "metal: mesh pull: compute pipeline refused");
+                return None;
+            }
+        };
+        let static_samplers = {
+            let s = layout.root.for_stage(Visibility::All).samplers;
+            vec![if s.is_empty() { 0 } else { crate::descriptor::metal::static_sampler_table(&s).unwrap_or(0) }]
+        };
+        let compute = MetalPipeline {
+            compute: true,
+            mesh: false,
+            handle: made.handle,
+            threads: made.threads,
+            depth: 0,
+            raster: Raster::default(),
+            layout,
+            stages: vec![(pull, Visibility::All)],
+            geometry: None,
+            grid_plain: None,
+            vertex_slots: 0,
+            rect_inputs: Vec::new(),
+            static_samplers,
+            variant_src: None,
+            variants: Default::default(),
+            barrier_after: false,
+            writes: true,
+            overlay_src: Default::default(),
+            overlay: Default::default(),
+            drops: Default::default(),
+            heap_ray_queries: false,
+            heap_only_rtas: false,
+        };
+        // The title pipeline's pixel program, with its root signature, as that pipeline has it.
+        let fragment = (src.containers.len() > 1).then(|| src.containers[1].as_slice());
+        // Triangles, whatever the mesh pipeline's state names.
+        let targets = RenderTargets { topology: 3, ..src.targets };
+        // The vertex program binds the ring alone.
+        use winmac_shader::emit::root::{Param, RootLayout};
+        let ring = Param {
+            kind: ParamKind::Srv,
+            register: u32::from(winmac_shader::emit::PULL_RING),
+            space: winmac_shader::emit::ROOT_CBV_SPACE,
+            visibility: Visibility::Vertex,
+        };
+        let vertex_root = RootLayout { params: vec![ring], samplers: Vec::new(), flags: RootLayout::flags_for(false) };
+        let vertex = match with_root_signature(&pulled.vertex, &vertex_root.serialize()) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(error = %e, ?shaders, "metal: mesh pull: the vertex program would not take its root signature");
+                return None;
+            }
+        };
+        let render = match m.render_pipeline(Program::Vertex(&vertex), fragment, &targets, &[]) {
+            Ok(p) => p.handle,
+            Err(e) => {
+                tracing::info!(error = %e, ?shaders, "metal: mesh pull: render pipeline refused; mesh draws as before");
+                return None;
+            }
+        };
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| tracing::info!(?shaders, "WINMAC_METAL_MESH_PULL: first pull variant made"));
+        Some(PullPipeline { compute, render, record_at, ring_at, stride: u64::from(pulled.stride) })
+    }
+}
+
 /// Parses a comma-separated list of compute shader hashes for
 /// `WINMAC_METAL_BARRIER_AFTER_PIPES` (case-insensitive, trimmed).
 fn parse_barrier_after_pipes(raw: &str) -> std::collections::HashSet<String> {
