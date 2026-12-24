@@ -175,7 +175,7 @@ impl Table {
     fn pair(&self, id: u32, gpu: u64, len: u64) {
         let view = crate::descriptor::metal::stand_in_default();
         let e = if gpu == 0 {
-            Entry { gpu: 0, view, metadata: 0 }
+            Entry { gpu: null_gpu(false), view, metadata: 0 }
         } else {
             Entry { gpu, view, metadata: len.min(u64::from(u32::MAX)) }
         };
@@ -1108,6 +1108,28 @@ pub(crate) fn no_memory(unordered: bool) -> Option<u64> {
     static SCRATCH: OnceLock<Option<Ours>> = OnceLock::new();
     let at = if unordered { &SCRATCH } else { &ZEROS };
     at.get_or_init(|| Ours::new(1 << 20)).as_ref().map(|z| z.gpu)
+}
+
+/// `WINMAC_METAL_NULL_GUARD=1` (off by default; from ZverDVD's `VICTORY_METAL_NULL_GUARD`, GPL-3.0): view
+/// entries that name no memory (null views, unwritten and forgotten slots, buffers no wrap holds, the page table's
+/// null pair) carry the GPU address of [`no_memory`] instead of 0. Their length stays 0, so with bounds checks they
+/// read 0 and drop writes as before; for programs built without them (`WINMAC_METAL_BOUNDS=graphics`,
+/// `WINMAC_METAL_NOBOUNDS_PS`) a read there finds zeros, not address 0 (a GPU fault).
+pub(crate) fn null_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WINMAC_METAL_NULL_GUARD").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("WINMAC_METAL_NULL_GUARD=1: view entries with no memory name 1 MiB of ours (zeros to read, scratch to write), not address 0");
+        }
+        on
+    })
+}
+
+/// The GPU address an entry that names no memory carries: 0, or with [`null_guard`] that of [`no_memory`] (zeros, or
+/// for an unordered view the scratch its writes are lost in). Only the first 1 MiB is there.
+pub(crate) fn null_gpu(unordered: bool) -> u64 {
+    if null_guard() { no_memory(unordered).unwrap_or(0) } else { 0 }
 }
 
 /// What a recorded command naming title memory no longer mapped is given

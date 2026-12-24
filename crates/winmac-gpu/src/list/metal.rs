@@ -1485,7 +1485,7 @@ impl Recording {
                         u.slot,
                         u.table_offset_dwords * 4,
                         u.kind,
-                        entry.gpu != 0,
+                        entry.gpu != 0 && entry.metadata & 0xffff_ffff != 0,
                         entry.view != 0,
                         entry.metadata & 0xffff_ffff
                     ))
