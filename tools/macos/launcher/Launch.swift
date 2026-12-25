@@ -143,8 +143,8 @@ let advancedGraphics = [
 ]
 // Local add-on: speed-ups ported from ZverDVD (Animacustoms/ZverDVD_M1_Max, GPL-3.0), all off unless turned on here.
 let rayOptions = [
-    Option("MTL4_RT_M3", "Ray structures on the Metal 3 queue (M1/M2 indoor sky fix)", "1:On|0:Off",
-           "Hardware rays on the Metal 4 queue, Macs without hardware ray tracing (M1, M2). Metal 4 cannot build ray structures where rays are emulated in software (Apple's validation says so on an M2 Pro): the builds silently did nothing and rooms saw the sky by day. With this the builds run on the Metal 3 queue and the rest stays on Metal 4. Test: a room by day; the log line 'size slots let go with a size N' should show N above 0.", def: "Off"),
+    Option("MTL4_RT_M3", "Ray structures on the Metal 3 queue (M1/M2 indoor sky fix)", "2:On, batched|1:On|0:Off",
+           "Hardware rays on the Metal 4 queue, Macs without hardware ray tracing (M1, M2). Metal 4 cannot build ray structures where rays are emulated in software (Apple's validation says so on an M2 Pro): the builds silently did nothing and rooms saw the sky by day. With this the builds run on the Metal 3 queue and the rest stays on Metal 4. Test: a room by day; the log line 'size slots let go with a size N' should show N above 0. 'On, batched' also moves the layer's position copies between structure commands, so consecutive calls make one trip between the queues. Real structures make rays cost real GPU time: expect the Metal 3 queue's picture at a few ms less than the Metal 3 queue, not the old Metal 4 speed.", def: "Off"),
     Option("MTL4_RT_SYNC", "Fence ray-structure builds (indoor sky fix)", "1:Own encoders|2:Own encoders + barrier each",
            "Hardware rays, Metal 4 queue only. Structure builds, copies and size writes run in encoders of their own, ordered by the queue's fence, as on the Metal 3 queue (which shows clean interiors here). Test: a room by day with Hardware rays; the sky-blue light and blotches should go. Costs a few encoder breaks a frame.", def: "Off"),
     Option("MTL4_RT_SIZE_DIRECT", "Compacted sizes written directly", "1:On|0:Off",

@@ -177,21 +177,52 @@ static int mtl4_rt_size_direct_on(void)
 }
 
 // WINMAC_MTL4_RT_M3=1 (off unless set): the ray-structure commands (builds, refits, copies, compacted sizes) of the
-// Metal 4 queue run in Metal 3 structure encoders on the Metal 3 queue, between shared-event waits (the MetalFX handoff's
-// mtl4_sync_to_m3 / mtl4_sync_from_m3), one command buffer a run of them. The validation layer on an M2 Pro (Apple 8,
+// Metal 4 queue run in Metal 3 structure encoders on a Metal 3 queue of their own, between shared-event waits, one
+// command buffer a run of them. The validation layer on an M2 Pro (Apple 8,
 // rays emulated in software): "Metal 4 does not support raytracing with software emulation" at a Metal 4 encoder's
 // build; without the layer such builds and compacted-size writes do nothing (sizes stay 0, rooms see the sky by day).
 // Ray queries in the title's programs on the Metal 4 queue meet structures the Metal 3 queue built (a test of both on
 // the M2 Pro: right hits and sizes).
 static id<MTLFence> mtl4_rt_m3_fence;
 static _Atomic u64 mtl4_rt_m3_runs;
+// A Metal 3 queue of the runs' own, so a run never waits behind other Metal 3 work (a handoff waiting for the Metal 4
+// queue, which in turn waits for the run).
+static id<MTLCommandQueue> mtl4_rt_m3_queue;
+// The runs' own handoff event and count (not the MetalFX/present handoffs' mtl4_xev), raised by the CPU when a run's
+// command buffer fails or a queue is lost (mtl4_rt_m3_release), so neither queue waits on a signal that never comes.
+static id<MTLSharedEvent> mtl4_rt_m3_ev;
+static _Atomic u64 mtl4_rt_m3_val;
+static os_unfair_lock mtl4_rt_m3_ev_lock = OS_UNFAIR_LOCK_INIT;
+static void mtl4_rt_m3_release(u64 v)
+{
+    if (!mtl4_rt_m3_ev) return;
+    os_unfair_lock_lock(&mtl4_rt_m3_ev_lock);
+    if (mtl4_rt_m3_ev.signaledValue < v) mtl4_rt_m3_ev.signaledValue = v;
+    os_unfair_lock_unlock(&mtl4_rt_m3_ev_lock);
+}
+// Submission scratch buffers kept resident past a split (M4_FLUSH_MID_CB), and the runs' GPU time since the last line.
+static _Atomic u64 mtl4_rt_m3_kept, mtl4_rt_m3_gpu_ns, mtl4_rt_m3_done, mtl4_rt_m3_said_ns;
+static void mtl4_rt_m3_account(double start, double end)
+{
+    u64 n = atomic_fetch_add(&mtl4_rt_m3_done, 1) + 1;
+    u64 ns = (end > start && end - start < 60.0) ? (u64)((end - start) * 1e9) : 0;
+    u64 sum = atomic_fetch_add(&mtl4_rt_m3_gpu_ns, ns) + ns;
+    u64 now = now_ns(), said = atomic_load(&mtl4_rt_m3_said_ns);
+    if (!said) { atomic_compare_exchange_strong(&mtl4_rt_m3_said_ns, &said, now); return; }
+    if (now - said < 5000000000ull || !atomic_compare_exchange_strong(&mtl4_rt_m3_said_ns, &said, now)) return;
+    atomic_fetch_sub(&mtl4_rt_m3_done, n);
+    atomic_fetch_sub(&mtl4_rt_m3_gpu_ns, sum);
+    fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3: %llu runs in %.1f s, %.1f ms of GPU (%.2f ms a run); scratch kept past a split %llu\n",
+            n, (now - said) / 1e9, sum / 1e6, n ? sum / 1e6 / n : 0.0, (unsigned long long)atomic_load(&mtl4_rt_m3_kept));
+}
 static int mtl4_rt_m3_on(void)
 {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("WINMAC_MTL4_RT_M3");
-        on = (e && strcmp(e, "1") == 0) ? 1 : 0;
-        if (on) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3=1: ray-structure commands run on the Metal 3 queue\n");
+        on = (e && (strcmp(e, "1") == 0 || strcmp(e, "2") == 0)) ? atoi(e) : 0;
+        if (on) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3=%d: ray-structure commands run on the Metal 3 queue%s\n",
+                        on, on == 2 ? ", with the passes, copies and barriers between them" : "");
     }
     return on;
 }
@@ -284,6 +315,7 @@ static void mtl4_wake_all_waiters(void)
     u64 xval = atomic_load_explicit(&mtl4_xval, memory_order_acquire);
     if (event && serial > event.signaledValue) event.signaledValue = serial;
     if (mtl4_xev && xval > mtl4_xev.signaledValue) mtl4_xev.signaledValue = xval;
+    mtl4_rt_m3_release(atomic_load_explicit(&mtl4_rt_m3_val, memory_order_acquire));
     u64 shown = atomic_load_explicit(&mtl4_disp_val, memory_order_acquire);
     if (mtl4_disp_ev && shown > mtl4_disp_ev.signaledValue) mtl4_disp_ev.signaledValue = shown;
     drain_shared_wake_all();
