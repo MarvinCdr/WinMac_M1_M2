@@ -1135,8 +1135,10 @@ static TOP_REFITS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 /// [`usage`] under `WINMAC_METAL_RT_FAST_TRACE` = `fast`: `MTLAccelerationStructureUsagePreferFastIntersection`
 /// (16) in place of the fast build for every top level (1 and 2), and (2) for a bottom level the title asks to
 /// trace fast (D3D12's `PREFER_FAST_TRACE`, 4) and does not allow updates of (1): one built once and traced often.
+/// `3`: every bottom level the title does not update, whatever it asked, and no top level (built every frame, where
+/// the slower build cost more than it saved: 1 measured slower on an M2 Pro).
 fn usage_with(flags: u32, top: bool, fast: u8) -> u64 {
-    let trace = if top { fast >= 1 } else { fast >= 2 && flags & 4 != 0 && flags & 1 == 0 };
+    let trace = if top { fast == 1 || fast == 2 } else { flags & 1 == 0 && ((fast == 2 && flags & 4 != 0) || fast == 3) };
     (if trace { 16 } else if flags & 8 != 0 { 2 } else { 0 }) | u64::from(!top && flags & 1 != 0 && refit_on())
 }
 
@@ -2984,6 +2986,10 @@ mod tests {
         assert_eq!(usage_with(4 | 8, false, 2), 16);
         assert_eq!(usage_with(4 | 1, false, 2), 0, "one the title updates keeps its build");
         assert_eq!(usage_with(8, false, 2), 2);
+        assert_eq!(usage_with(8, true, 3), 2, "3 leaves top levels as asked");
+        assert_eq!(usage_with(8, false, 3), 16, "3: a static bottom level, whatever the title asked");
+        assert_eq!(usage_with(0, false, 3), 16);
+        assert_eq!(usage_with(1 | 4, false, 3), 0, "one the title updates keeps its build");
     }
 
     #[test]
