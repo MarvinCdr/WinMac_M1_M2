@@ -37,7 +37,7 @@ struct Option: Identifiable {
 }
 
 let quick = [
-    Option("CONSOLE", "Console profile", "series-x:Series X (not tested)", "Series X needs more memory and GPU power."),
+    Option("CONSOLE", "Console profile", "series-x:Series X", "Series X needs more memory and GPU power."),
     Option("OUTPUT", "Output size", "640x360:*** 640x360 (Monitor)|640x400:*** 640x400 (Mac)|768x432:*** 768x432 (Monitor)|768x480:*** 768x480 (Mac)|896x504:*** 896x504 (Monitor)|960x540:*** 960x540 (Monitor)|960x600:*** 960x600 (Mac)|1024x576:*** 1024x576 (Monitor)|1024x640:*** 1024x640 (Mac)|1152x648:*** 1152x648 (Monitor)|1152x720:*** 1152x720 (Mac)|1280x720:1280x720 (Monitor)|1280x800:*** 1280x800 (Mac)|1408x792:*** 1408x792 (Monitor)|1440x900:*** 1440x900 (Mac)|1600x900:*** 1600x900 (Monitor)|1664x936:1664x936 (Monitor)|1680x1050:*** 1680x1050 (Mac)|1792x1008:*** 1792x1008 (Monitor)|1728x1080:1728x1080 (Mac)|1920x1080:1920x1080 (Monitor)|1920x1200:*** 1920x1200 (Mac)|2048x1152:*** 2048x1152 (Monitor)|2048x1280:*** 2048x1280 (Mac)|2304x1296:*** 2304x1296 (Monitor)|2304x1440:2304x1440 (Mac)|2560x1440:2560x1440 (Monitor)|2560x1600:*** 2560x1600 (Mac)|2880x1620:*** 2880x1620 (Monitor)|2880x1800:*** 2880x1800 (Mac)|3024x1890:*** 3024x1890 (Mac)|3200x1800:*** 3200x1800 (Monitor)|3456x2160:*** 3456x2160 (Mac)|3840x2160:3840x2160 (Monitor)|3840x2400:*** 3840x2400 (Mac)|5120x2880:*** 5120x2880 (Monitor)|5120x3200:*** 5120x3200 (Mac)|6912x4320:*** 6912x4320 (Mac)|7680x4320:*** 7680x4320 (Monitor)", "Series S normally outputs 1920 × 1080. The 16:10 sizes fill a MacBook screen with no black bars; At 2304 × 1440 on Series S, set Render quality to 44% to keep most of the frame rate. 2560 × 1440 and 3840 × 2160 need the Series X profile."),
     Option("RAYS", "Lighting", "0:No rays (fill)|1:Hardware rays|compute:Compute rays|hybrid:Hybrid (experimental)")
 ]
@@ -49,7 +49,7 @@ let renderQuality = Option("UPSCALER_MODE", "Render quality",
 // Where the optional FSR 4 bridge is not installed, or FSR 4 cannot start, MetalFX temporal upscales.
 let upscaler = Option("FIDELITYFX_METALFX", "Upscaler",
     "fsr4-lite:FSR 4 Lite|fsr4-lite-pixfix:FSR 4 Lite + pixel fix|fsr4-full:FSR 4.1.1 full model|fsr4-full-exact:FSR 4.1.1 full, exact math|fsr4-full-lossy:FSR 4.1.1 full, lossy|fsr4-lite-rg:FSR 4 Lite, reduced grid|fsr4-full-rg:FSR 4.1.1 full, reduced grid|temporal:MetalFX temporal|spatial:MetalFX spatial|bilinear:Bilinear|0:Game",
-    "FSR 4 needs its optional component (System → FSR 4 upscaler → Install). Above 1920 × 1080 only FSR 4 Lite runs, and a component installed before 20 Dec 2026 must be installed again for it. Otherwise MetalFX temporal upscales. The full models cost more GPU time than Lite. The reduced-grid choices cost less and are lossy.")
+    "FSR 4 needs its optional component (Setup → FSR 4 upscaler → Install). Above 1920 × 1080 only FSR 4 Lite runs, and a component installed before 20 Dec 2026 must be installed again for it. Otherwise MetalFX temporal upscales. The full models cost more GPU time than Lite. The reduced-grid choices cost less and are lossy.")
 let display = [
     renderQuality,
     Option("FRAME_RATE", "Frame-rate limit", "10|11|12|13|14|15|16|17|18|19|20|24|25|30|40|45|50|60|75|90|120",
@@ -107,7 +107,7 @@ let inputOptions = [
 ]
 let wineRuntime = Option("WINE_RUNTIME", "Wine runtime",
     "arm64-crossarch:Native ARM64 (CrossArch)|arm64-fex:Native ARM64 (FEX)",
-    "Rosetta 2 is the default. Native ARM64 removes Rosetta overhead on macOS 27+ (install under System → Native ARM64 Wine).")
+    "Rosetta 2 is the default. Native ARM64 removes Rosetta overhead on macOS 27+ (install under Setup → Native ARM64 Wine).")
 let memoryOptions = [
     wineRuntime,
     Option("SET", "Performance & memory preset", "16gb:16 GB Mac|m4max-seriesx:M4 Max Series X RT", "Use 16 GB Mac on 16 GB Macs, or M4 Max Series X RT for Series X hardware ray tracing on Apple family 9 (measured on M4 Max 36 GB)."),
@@ -497,7 +497,7 @@ struct Settings: Codable {
     }
 
     /// The reduced-grid choices came with the port's v4.7 release: an install of v3.2 from before keeps its own
-    /// modes, and lists these as needing the FSR 4 step on the System page run again.
+    /// modes, and lists these as needing the FSR 4 step on the Setup page run again.
     static func needsReducedGrid(_ value: String) -> Bool { value.hasPrefix("fsr4-") && value.hasSuffix("-rg") }
 
     static func fsrReducedGrid(root: URL, runtime: URL? = nil) -> Bool {
@@ -509,7 +509,7 @@ struct Settings: Codable {
         let saved = values[upscaler.id]?.hasPrefix("fsr4-") == true
         if fsrInstalled { return upscaler.hint + (Self.fsrNative ? "" : Self.fsrSlowerHint) }
         return (saved ? "FSR 4 is not installed, so MetalFX temporal upscales instead of this choice. " : "MetalFX temporal upscales. ")
-            + "To use FSR 4, which keeps thin details steady in motion, install it on System → FSR 4 upscaler."
+            + "To use FSR 4, which keeps thin details steady in motion, install it on Setup → FSR 4 upscaler."
     }
 
     /// Said on M1 to M4, where FSR 4 is the default as on M5 and costs more.
@@ -541,14 +541,18 @@ struct Settings: Codable {
         }
     }
 
-    func runtimeHint(arm64Installed: Bool, crossArch: Bool) -> String {
+    /// Under the runtime's picker, for a Wine that `arm64WineOutdated` finds; the Setup page has its own line.
+    static let arm64OutdatedHint = "Your Native ARM64 Wine is out of date, and its sound can start to stutter while you play. Update it on Setup → Native ARM64 Wine."
+
+    func runtimeHint(arm64Installed: Bool, crossArch: Bool, outdated: Bool = false) -> String {
+        if arm64Installed && outdated { return Self.arm64OutdatedHint }
         if arm64Installed && crossArch {
             return "Rosetta 2 is the default. Native ARM64 is installed with Apple CrossArchitecture.framework and FEX-darwin."
         }
         if arm64Installed {
-            return "Rosetta 2 is the default. Native ARM64 is installed with FEX-darwin. To enable CrossArchitecture, add GPTK 4.0 beta 4+ or CrossOver Preview on System → Native ARM64 Wine."
+            return "Rosetta 2 is the default. Native ARM64 is installed with FEX-darwin. To enable CrossArchitecture, add GPTK 4.0 beta 4+ or CrossOver Preview on Setup → Native ARM64 Wine."
         }
-        return "Rosetta 2 runs the game by default. To use Native ARM64 Wine on macOS 27+, install it on System → Native ARM64 Wine."
+        return "Rosetta 2 runs the game by default. To use Native ARM64 Wine on macOS 27+, install it on Setup → Native ARM64 Wine."
     }
 
     /// Whether the GPU runs FSR 4 on the port's tensor kernels (Apple GPU family 10, M5). M1 to M4 run its slower
@@ -678,7 +682,7 @@ struct Settings: Codable {
         if environment["BRIDGE_DIR"] == "metal-speaker-trial" {
             for file in ["x86_64-unix/winmac_metal.so", "x86_64-windows/winmac_metal.dll"] {
                 if !fm.isReadableFile(atPath: root.appendingPathComponent("target/metal-speaker-trial/" + file).path) {
-                    return "Wired speaker support is missing. Run Setup from System or turn off USB speaker trial in Controls → DualSense → Advanced."
+                    return "Wired speaker support is missing. Run setup from the Setup page or turn off USB speaker trial in Controls → DualSense → Advanced."
                 }
             }
         }
@@ -812,7 +816,7 @@ struct Settings: Codable {
         return true
     }
 
-    /// The optional FSR 4 install (System page): downloads the port's release, compiles its graphs, builds its bridge.
+    /// The optional FSR 4 install (Setup page): downloads the port's release, compiles its graphs, builds its bridge.
     static func fsrProcess(root: URL) -> Process {
         let p = Process()
         p.currentDirectoryURL = root
@@ -897,7 +901,16 @@ struct Settings: Codable {
             && fm.fileExists(atPath: dir.appendingPathComponent("lib/wine/aarch64-windows/libcrossarchitecture.dll").path)
     }
 
-    /// The optional Native ARM64 Wine install (System page): runs tools/macos/setup-arm64.sh.
+    /// Whether the installed Native ARM64 Wine is older than the fix for sound that stutters after a busy moment
+    /// (patches-wine12/coreaudio-z-timer-and-level.patch), by its sound driver, as winmac.sh looks at it.
+    static func arm64WineOutdated(root: URL, cache: URL = arm64Cache) -> Bool {
+        guard let dir = arm64WineDir(root: root, cache: cache),
+              let driver = try? Data(contentsOf: dir.appendingPathComponent("lib/wine/aarch64-unix/winecoreaudio.so"),
+                                     options: .mappedIfSafe) else { return false }
+        return driver.range(of: Data("WINMAC_AUDIO_LEVEL".utf8)) == nil
+    }
+
+    /// The optional Native ARM64 Wine install (Setup page): runs tools/macos/setup-arm64.sh.
     static func arm64SetupProcess(root: URL, dmg: URL?, signedLoader: URL?, profile: URL?) -> Process {
         let p = Process()
         p.currentDirectoryURL = root
