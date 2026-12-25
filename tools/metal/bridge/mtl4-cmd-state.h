@@ -176,6 +176,26 @@ static int mtl4_rt_size_direct_on(void)
     return on;
 }
 
+// WINMAC_MTL4_RT_M3=1 (off unless set): the ray-structure commands (builds, refits, copies, compacted sizes) of the
+// Metal 4 queue run in Metal 3 structure encoders on the Metal 3 queue, between shared-event waits (the MetalFX handoff's
+// mtl4_sync_to_m3 / mtl4_sync_from_m3), one command buffer a run of them. The validation layer on an M2 Pro (Apple 8,
+// rays emulated in software): "Metal 4 does not support raytracing with software emulation" at a Metal 4 encoder's
+// build; without the layer such builds and compacted-size writes do nothing (sizes stay 0, rooms see the sky by day).
+// Ray queries in the title's programs on the Metal 4 queue meet structures the Metal 3 queue built (a test of both on
+// the M2 Pro: right hits and sizes).
+static id<MTLFence> mtl4_rt_m3_fence;
+static _Atomic u64 mtl4_rt_m3_runs;
+static int mtl4_rt_m3_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("WINMAC_MTL4_RT_M3");
+        on = (e && strcmp(e, "1") == 0) ? 1 : 0;
+        if (on) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3=1: ray-structure commands run on the Metal 3 queue\n");
+    }
+    return on;
+}
+
 static int mtl4_rt_split_n(void)
 {
     static int n = -1;

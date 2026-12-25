@@ -226,6 +226,13 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         const int rt_split = mtl4_rt_split_n();
         const int rt_sync = mtl4_rt_sync_mode();
         const int rt_size_direct = mtl4_rt_size_direct_on();
+        // WINMAC_MTL4_RT_M3: the open Metal 3 command buffer and structure encoder of a run of structure commands.
+        const int rt_m3 = mtl4_rt_m3_on();
+        id<MTLCommandBuffer> m3rt_cb = nil;
+        id<MTLAccelerationStructureCommandEncoder> m3rt_acc = nil;
+        u64 m3rt_used = 0;
+        int m3rt_fenced = 0;
+        if (rt_m3 && !mtl4_rt_m3_fence) mtl4_rt_m3_fence = [device newFence];
         u64 prev_kind = 0;
         const int clamp_barrier = mtl4_clamp_barrier_on();
         const int gt_level = gt_env_level();
@@ -671,6 +678,25 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
 } while (0)
 // WINMAC_MTL4_RT_SYNC: a run of ray-structure commands in a compute encoder of its own (mtl4_rt_sync_mode).
 #define M4_IS_RT_OP(k) ((k) == K_BUILD_BOTTOM || (k) == K_BUILD_TOP || (k) == K_RT_COPY || (k) == K_RT_SIZE)
+// WINMAC_MTL4_RT_M3: ends a run's Metal 3 command buffer; the Metal 4 queue waits for it (mtl4_sync_from_m3).
+#define M4_RT_M3_END() do { \
+    if (m3rt_cb) { \
+        if (m3rt_acc) { [m3rt_acc endEncoding]; m3rt_acc = nil; } \
+        mtl4_sync_from_m3(m3rt_cb); \
+        u64 _rc_ns = now_ns(); \
+        [m3rt_cb addCompletedHandler:^(id<MTLCommandBuffer> done) { \
+            atomic_fetch_sub(&cb_inflight, 1); \
+            mtl4_slow_note("ray structures on the Metal 3 queue", _rc_ns, done.kernelStartTime, done.kernelEndTime, done.GPUStartTime, done.GPUEndTime); \
+            if (done.status == MTLCommandBufferStatusError) { if (error_word) atomic_fetch_add(error_word, 1); } \
+            else if (gpu_word && done.status == MTLCommandBufferStatusCompleted && done.GPUEndTime > done.GPUStartTime \
+                     && (done.GPUEndTime - done.GPUStartTime) < 60.0) \
+                atomic_fetch_add(gpu_word, (u64)((done.GPUEndTime - done.GPUStartTime) * 1e9)); \
+        }]; \
+        atomic_fetch_add(&cb_inflight, 1); \
+        commit_timed(m3rt_cb); \
+        m3rt_cb = nil; \
+    } \
+} while (0)
 #define M4_RT_SYNC_BEGIN() do { \
     if (rt_sync && ce4 && !M4_IS_RT_OP(prev_kind)) M4_END_CE4(); \
 } while (0)
@@ -795,6 +821,67 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             if (!len || len > a->words - at) { ok = 0; break; }
             const u64 *o = w + at + 1;
             if (kind != K_RT_DECODE && kind != K_RT_POSITIONS) rt_run.buffer = 0;
+            // WINMAC_MTL4_RT_M3: a run of structure commands goes into one Metal 3 command buffer, encoded as the Metal 3
+            // submit encodes them (metal-bridge.sh), after what the Metal 4 queue has so far and before what follows.
+            if (m3rt_cb && !M4_IS_RT_OP(kind)) M4_RT_M3_END();
+            if (rt_m3 && M4_IS_RT_OP(kind)) {
+                if (kind == K_BUILD_BOTTOM ? (len < 6 || len != 6 + o[3] * RT_GEOMETRY_WORDS || !o[0] || !o[3] || !rt_scratch)
+                    : kind == K_BUILD_TOP ? (len != 9 || !o[0] || !o[3] || !o[5] || !rt_scratch)
+                    : kind == K_RT_COPY ? (len != 4 || !o[0] || !o[1] || o[0] == o[1])
+                    : (len != 4 || !o[0] || !o[1] || o[2] % 4 || o[2] + 4 > ((id<MTLBuffer>)OBJ(o[1])).length)) { ok = 0; break; }
+                if (!m3rt_cb) {
+                    M4_FLUSH_MID_CB(0);
+                    if (!ok) break;
+                    m3rt_cb = [queue commandBuffer];
+                    if (!m3rt_cb) { ok = 0; break; }
+                    mtl4_sync_to_m3(m3rt_cb);
+                    m3rt_used = 0; m3rt_fenced = 0;
+                    u64 _rn = atomic_fetch_add(&mtl4_rt_m3_runs, 1);
+                    if (_rn < 3 || _rn % 20000 == 0) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3: %llu runs of structure commands on the Metal 3 queue\n", _rn + 1);
+                }
+                u64 rt_at = 0;
+                if (kind == K_BUILD_BOTTOM || kind == K_BUILD_TOP) {
+                    // Each build its own scratch range; past the buffer's end the encoder ends (a fence) and starts at 0 again.
+                    u64 rt_need = (o[2] + 255ull) & ~255ull;
+                    if (m3rt_used + rt_need > rt_scratch.length && m3rt_acc) {
+                        [m3rt_acc updateFence:mtl4_rt_m3_fence];
+                        [m3rt_acc endEncoding];
+                        m3rt_acc = nil; m3rt_used = 0; m3rt_fenced = 1;
+                    }
+                    rt_at = m3rt_used;
+                    m3rt_used += rt_need;
+                }
+                if (!m3rt_acc) {
+                    m3rt_acc = [m3rt_cb accelerationStructureCommandEncoder];
+                    if (!m3rt_acc) { ok = 0; break; }
+                    if (m3rt_fenced) [m3rt_acc waitForFence:mtl4_rt_m3_fence];
+                }
+                if (cur_trail) cur_trail->rt_ops++;
+                if (kind == K_BUILD_BOTTOM) {
+                    if (o[1] & 0x100)
+                        [m3rt_acc refitAccelerationStructure:OBJ(o[0]) descriptor:rt_bottom(o + 5, o[3], o[1], o[4])
+                            destination:nil scratchBuffer:rt_scratch scratchBufferOffset:rt_at
+                            options:MTLAccelerationStructureRefitOptionVertexData];
+                    else
+                        [m3rt_acc buildAccelerationStructure:OBJ(o[0]) descriptor:rt_bottom(o + 5, o[3], o[1], o[4])
+                            scratchBuffer:rt_scratch scratchBufferOffset:rt_at];
+                } else if (kind == K_BUILD_TOP) {
+                    if (o[1] & 0x100)
+                        [m3rt_acc refitAccelerationStructure:OBJ(o[0]) descriptor:rt_top(o[3], o[4], o[5], o[6], o[7], o[1] & 0xff)
+                            destination:nil scratchBuffer:rt_scratch scratchBufferOffset:rt_at];
+                    else
+                        [m3rt_acc buildAccelerationStructure:OBJ(o[0]) descriptor:rt_top(o[3], o[4], o[5], o[6], o[7], o[1])
+                            scratchBuffer:rt_scratch scratchBufferOffset:rt_at];
+                } else if (kind == K_RT_COPY) {
+                    if (o[2]) [m3rt_acc copyAndCompactAccelerationStructure:OBJ(o[1]) toAccelerationStructure:OBJ(o[0])];
+                    else [m3rt_acc copyAccelerationStructure:OBJ(o[1]) toAccelerationStructure:OBJ(o[0])];
+                } else {
+                    [m3rt_acc writeCompactedAccelerationStructureSize:OBJ(o[0]) toBuffer:OBJ(o[1]) offset:o[2] sizeDataType:MTLDataTypeUInt];
+                }
+                prev_kind = kind;
+                at += len;
+                continue;
+            }
             if (kind != K_PASS && kind != K_END_PASS) {
                 if (adj && kind == K_BARRIER && profile_cpu) atomic_fetch_add(&bp_bar, 1);
                 adj = 0;
@@ -3700,6 +3787,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             prev_kind = kind;
             at += len;
         }
+        // (WINMAC_MTL4_RT_M3: a run at the end, or cut short by an error, is committed all the same: the queue waits for it.)
+        M4_RT_M3_END();
 
         int stamped_mark = 0;
         if (ok && mtl4_gpu_trail_on() && mtl4_mark_buf && mtl4_mark_src) {
@@ -3828,6 +3917,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
 #undef M4_RT_SYNC_BEGIN
 #undef M4_RT_SYNC_BAR
 #undef M4_RT_SYNC_END
+#undef M4_RT_M3_END
 #undef M4_BLIT_BARRIER
 #undef M4_GT_OWN
 #undef M4_GT_OWNED
