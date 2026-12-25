@@ -233,6 +233,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         int m3rt_kind = 0, m3rt_cmp_dirty = 0;
         u64 m3rt_used = 0;
         int m3rt_fenced = 0;
+        // A submission's runs, the commands in them and the CPU time encoding them (a line when it is long).
+        u64 m3rt_sub_runs = 0, m3rt_sub_cmds = 0, m3rt_sub_ns = 0, m3rt_t0 = 0, m3rt_sub_said = 0;
+        const u64 m3rt_sub_t0 = rt_m3 ? now_ns() : 0;
         if (rt_m3 && !mtl4_rt_m3_fence) mtl4_rt_m3_fence = [device newFence];
         if (rt_m3 && !mtl4_rt_m3_ev) mtl4_rt_m3_ev = [device newSharedEvent];
         if (rt_m3 && !mtl4_rt_m3_queue) {
@@ -697,6 +700,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
 #define M4_RT_M3_END() do { \
     if (m3rt_cb) { \
         M4_RT_M3_ENC_END(); \
+        m3rt_sub_ns += now_ns() - m3rt_t0; \
         u64 _rv = atomic_fetch_add(&mtl4_rt_m3_val, 1) + 1; \
         [m3rt_cb encodeSignalEvent:mtl4_rt_m3_ev value:_rv]; \
         [q4 waitForEvent:mtl4_rt_m3_ev value:_rv]; \
@@ -878,17 +882,29 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 if (!m3rt_cb) {
                     M4_FLUSH_MID_CB(0);
                     if (!ok) break;
-                    m3rt_cb = [(mtl4_rt_m3_queue ?: queue) commandBuffer];
+                    // Its own pool: the submission's pool drains only when the submission ends, and a queue makes no
+                    // new command buffer while its most (256 here) are alive, done or not: a submission of that many runs
+                    // (a world load) would wait in commandBuffer for ever, with the GPU idle.
+                    @autoreleasepool { m3rt_cb = [(mtl4_rt_m3_queue ?: queue) commandBuffer]; }
                     if (!m3rt_cb || !mtl4_rt_m3_ev || !mtl4_rt_m3_fence) { m3rt_cb = nil; ok = 0; break; }
                     // After all the Metal 4 queue has been given so far (M4_FLUSH_MID_CB just committed it).
                     u64 _sv = atomic_fetch_add(&mtl4_rt_m3_val, 1) + 1;
                     [q4 signalEvent:mtl4_rt_m3_ev value:_sv];
                     [m3rt_cb encodeWaitForEvent:mtl4_rt_m3_ev value:_sv];
                     m3rt_used = 0; m3rt_fenced = 0;
+                    m3rt_t0 = now_ns(); m3rt_sub_runs++;
                     u64 _rn = atomic_fetch_add(&mtl4_rt_m3_runs, 1);
                     if (_rn < 3 || _rn % 20000 == 0) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3: %llu runs of structure commands on the Metal 3 queue\n", _rn + 1);
                 }
                 if (cur_trail && M4_IS_RT_OP(kind)) cur_trail->rt_ops++;
+                m3rt_sub_cmds++;
+                if (m3rt_sub_said < 4 && now_ns() - m3rt_sub_t0 > 2000000000ull * (m3rt_sub_said + 1)) {
+                    // (A submission that never ends says where it is: a world load showed a 25 s one before a crash.)
+                    m3rt_sub_said++;
+                    fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3: a submission still encoding after %.1f s: run %llu, %llu structure commands, %.1f ms in them, word %llu of %llu, kind %llu\n",
+                            (now_ns() - m3rt_sub_t0) / 1e9, m3rt_sub_runs, m3rt_sub_cmds, (m3rt_sub_ns + now_ns() - m3rt_t0) / 1e6,
+                            (unsigned long long)at, (unsigned long long)a->words, (unsigned long long)kind);
+                }
                 // Encoders of a run follow each other through one fence (the resources are untracked); an encoder serves
                 // one kind of command: structures, the passes (compute) or the copies (blit).
                 int want = (kind == K_RT_DECODE || kind == K_RT_POSITIONS) ? 2 : kind == K_COPY ? 3 : kind == K_BARRIER ? 0 : 1;
@@ -3897,6 +3913,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         }
         // (WINMAC_MTL4_RT_M3: a run at the end, or cut short by an error, is committed all the same: the queue waits for it.)
         M4_RT_M3_END();
+        if (m3rt_sub_runs && (m3rt_sub_ns > 250000000ull || m3rt_sub_runs > 128))
+            fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3: a submission with %llu runs of %llu commands: %.1f ms encoding them, %.1f ms in the submission so far\n",
+                    m3rt_sub_runs, m3rt_sub_cmds, m3rt_sub_ns / 1e6, (now_ns() - m3rt_sub_t0) / 1e6);
 
         int stamped_mark = 0;
         if (ok && mtl4_gpu_trail_on() && mtl4_mark_buf && mtl4_mark_src) {
