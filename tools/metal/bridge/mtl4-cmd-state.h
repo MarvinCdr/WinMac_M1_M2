@@ -216,6 +216,8 @@ static void mtl4_rt_m3_release(u64 v)
 }
 // Submission scratch buffers kept resident past a split (M4_FLUSH_MID_CB), and the runs' GPU time since the last line.
 static _Atomic u64 mtl4_rt_m3_kept, mtl4_rt_m3_gpu_ns, mtl4_rt_m3_done, mtl4_rt_m3_said_ns;
+// What the runs held since the last line: bottom builds, bottom refits, top builds, top refits, copies/compactions, passes.
+static _Atomic u64 mtl4_rt_m3_k[6];
 static void mtl4_rt_m3_account(double start, double end)
 {
     u64 n = atomic_fetch_add(&mtl4_rt_m3_done, 1) + 1;
@@ -226,8 +228,13 @@ static void mtl4_rt_m3_account(double start, double end)
     if (now - said < 5000000000ull || !atomic_compare_exchange_strong(&mtl4_rt_m3_said_ns, &said, now)) return;
     atomic_fetch_sub(&mtl4_rt_m3_done, n);
     atomic_fetch_sub(&mtl4_rt_m3_gpu_ns, sum);
-    fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3: %llu runs in %.1f s, %.1f ms of GPU (%.2f ms a run); scratch kept past a split %llu\n",
-            n, (now - said) / 1e9, sum / 1e6, n ? sum / 1e6 / n : 0.0, (unsigned long long)atomic_load(&mtl4_rt_m3_kept));
+    u64 k[6];
+    for (int i = 0; i < 6; i++) k[i] = atomic_exchange(&mtl4_rt_m3_k[i], 0);
+    fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3: %llu runs in %.1f s, %.1f ms of GPU (%.2f ms a run); scratch kept past a split %llu; "
+            "bottom built %llu refit %llu, top built %llu refit %llu, copies %llu, passes %llu\n",
+            n, (now - said) / 1e9, sum / 1e6, n ? sum / 1e6 / n : 0.0, (unsigned long long)atomic_load(&mtl4_rt_m3_kept),
+            (unsigned long long)k[0], (unsigned long long)k[1], (unsigned long long)k[2], (unsigned long long)k[3],
+            (unsigned long long)k[4], (unsigned long long)k[5]);
 }
 static int mtl4_rt_m3_on(void)
 {

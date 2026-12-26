@@ -912,6 +912,11 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 }
                 if (cur_trail && M4_IS_RT_OP(kind)) cur_trail->rt_ops++;
                 m3rt_sub_cmds++;
+                {
+                    int ki = kind == K_BUILD_BOTTOM ? ((o[1] & 0x100) ? 1 : 0) : kind == K_BUILD_TOP ? ((o[1] & 0x100) ? 3 : 2)
+                        : kind == K_RT_COPY ? 4 : (kind == K_RT_DECODE || kind == K_RT_POSITIONS) ? 5 : -1;
+                    if (ki >= 0) atomic_fetch_add_explicit(&mtl4_rt_m3_k[ki], 1, memory_order_relaxed);
+                }
                 if (m3rt_sub_said < 4 && now_ns() - m3rt_sub_t0 > 2000000000ull * (m3rt_sub_said + 1)) {
                     // (A submission that never ends says where it is: a world load showed a 25 s one before a crash.)
                     m3rt_sub_said++;
