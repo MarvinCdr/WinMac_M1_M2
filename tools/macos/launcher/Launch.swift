@@ -151,7 +151,7 @@ let rayOptions = [
            "Hardware rays, Metal 4 queue only. A structure's compacted size goes straight into its slot instead of through a staging copy. On the Metal 4 queue the game never compacted a structure in any log (thousands on Metal 3). The log line 'size slots let go with a size N, still 0 M' tells whether sizes arrive.", def: "Off"),
     Option("METAL_RT_ASK_PERCENT", "Tell the game full structure sizes", "100:Full size",
            "Hardware rays. A diagnostic and workaround: the game's ask for a compacted size is answered on the CPU with the structure's full size, so it never waits for the GPU's answer. Uses more memory (no compaction).", def: "Off"),
-    Option("METAL_RT_FAST_TRACE", "Structures for fast tracing", "1:Top levels|2:Top + static bottom levels",
+    Option("METAL_RT_FAST_TRACE", "Structures for fast tracing", "1:Top levels|2:Top + static bottom levels|3:Static bottom levels only",
            "Hardware rays only. Ray structures are built for faster traversal (Metal's prefer-fast-intersection) at the cost of slower builds. Ray programs are about half the GPU time here, so faster traversal can pay. 2 also builds the never-updated bottom levels that way, once. Not measured on any Mac yet.", def: "Off"),
     Option("METAL_RT_TOP_REFIT", "Update top levels in place", "12:12 in a row|6:6 in a row|24:24 in a row",
            "Hardware rays only. A top-level structure is updated where it stands instead of built again each frame, at most so many times in a row (the game builds five a frame). WinMac's note: 12 saved 0.8 ms on an M5. Updated structures trace a little slower.", def: "Off"),
