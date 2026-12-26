@@ -9,6 +9,32 @@
 
 **This repository contains no game files, code or assets.** You need your own copy of the title. WinMac is not affiliated with or endorsed by any developer, publisher or platform holder. See [NOTICE](NOTICE).
 
+> ## WinMac M1/M2 (this fork)
+>
+> [WinMac](https://github.com/sahib453/WinMac) v0.1.18 plus changes tuned on an **M2 Pro, 32 GB** (Apple family 8: no ray-tracing or mesh hardware). Every change is a switch, **off by default**; with nothing turned on it runs as upstream. Installation is the same as upstream: `./setup.sh`, then WinMac.app.
+>
+> **What it adds**
+> - Hardware rays on M1/M2: `WINMAC_MTL4_RT_M3=2` (launcher: Hardware rays, *On, batched*) builds ray structures on a Metal 3 queue, since Metal 4 cannot build them on Apple 7/8. No GPU failures in our sessions.
+> - Speed-ups ported from ZverDVD (GPL-3.0), each a switch: Settings, tab **ZverDVD + rays**.
+> - **Advanced graphics** tab: settings of the game's own file its menus do not show (grass, small-object culling, water reflections...).
+> - More output sizes (16:9 and 16:10), a frame-rate limit, render scale down to 33%, 5% steps for density and draw distance.
+> - `WINMAC_NO_HANG_WATCHDOG=1`: long world loads on slow Macs no longer end in the title's own watchdog crash.
+> - Native ARM64 (CrossArch): `WINMAC_ARM64_MSC=rosetta` converts shaders with the same converter as Rosetta (fixed GPU failures with rays), and a step over a loading-screen trap.
+>
+> **Suggested settings** (Settings in WinMac.app)
+>
+> | Mac | Start from | Then |
+> |---|---|---|
+> | **16 GB** | Play → *Cool and quiet* (sets `WINMAC_SET=16gb`) | Output 1280 × 720, Lighting *No rays (fill)*, crowds/traffic 20-40%. Close other apps. Rays on 16 GB: not tested by us. |
+> | **32 GB** | Output 1408 × 792, Render quality 55%, Upscaler FSR 4 Lite (Setup → FSR 4), Hardware rays + *On, batched* | Measured on an M2 Pro 32 GB, 17 min outdoors: 13.1 real fps (p5 10.7), GPU 77 ms a frame, frame generation on. No rays is lighter. |
+>
+> The upscaler and frame generation chosen in F10 win over the launcher: leave F10's upscaler on *default* to use the launcher's FSR 4.
+>
+> **Known problems**
+> - A crash while *Preparing shaders* before the game starts (seen on a 16 GB M2 Pro): set `WINMAC_NATIVE_PREBUILD=0` in Extra switches.
+> - Benchmark scenes (Benchmarks page) can hang the GPU on M2 with hardware rays right after the scene teleports; macOS's own windows may flicker. Use No rays for scenes until this is fixed.
+> - Generic USB PS2-style pad (0079:0006) with crossed right stick: `WINMAC_PAD_RIGHT_SWAP=1 WINMAC_PAD_R1_FIRE=1` in Extra switches.
+
 ---
 
 ## Documentation
