@@ -357,6 +357,18 @@ static STEP_OVER_POOLS: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// How often [`STEP_OVER_POOLS`] stepped over a trap.
 static POOL_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Stepped over on ARM64EC without being asked, where the bytes match: the
+/// overflow trap of the title's append into a fixed 96 KB double-buffered
+/// packet channel (`int3 ; jmp` back to the append's own "no room" return,
+/// so the packet is dropped). The title's loading-screen loop waits only
+/// 100 ms for the channel to be drained, then writes anyway; under
+/// CrossArchitecture the drain fell behind about 15 s into the start and the
+/// trap ended the title (never seen under Rosetta).
+#[cfg(not(target_arch = "x86_64"))]
+const ARM64EC_STEP_OVER: &[(usize, [u8; 3])] = &[(0x4dc_bc9d, [0xcc, 0xeb, 0xea])];
+#[cfg(target_arch = "x86_64")]
+const ARM64EC_STEP_OVER: &[(usize, [u8; 3])] = &[];
+
 /// Whether the bytes behind an `int3` are `xor r, r` of one register with
 /// itself (`31 /r` or `33 /r` with both fields the same, under any REX
 /// prefix that extends both or neither).
@@ -419,6 +431,13 @@ unsafe fn step_over(info: *mut EXCEPTION_POINTERS) -> bool {
             .is_some_and(|base| base != 0 && IMAGE_BASES.iter().any(|b| b.load(Relaxed) == base))
     });
     let (offset, n) = if let Some((offset, count)) = named {
+        // A built-in place only where its bytes are this build's.
+        if let Some((_, bytes)) = ARM64EC_STEP_OVER.iter().find(|(o, _)| o == offset)
+            // SAFETY: three bytes of a mapped image's code, where the thread just ran.
+            && unsafe { std::slice::from_raw_parts(at as *const u8, bytes.len()) } != bytes
+        {
+            return false;
+        }
         (*offset, count.fetch_add(1, Relaxed) + 1)
     } else {
         if !STEP_OVER_POOLS.load(Relaxed) {
@@ -470,6 +489,7 @@ pub fn report_crashes() {
             .split(',')
             .filter_map(|o| usize::from_str_radix(o.trim().trim_start_matches("0x"), 16).ok())
             .filter(|&o| o != 0)
+            .chain(ARM64EC_STEP_OVER.iter().map(|(o, _)| *o))
             .map(|o| (o, std::sync::atomic::AtomicU64::new(0)))
             .collect()
     });
