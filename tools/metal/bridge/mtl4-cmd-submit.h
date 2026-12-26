@@ -981,7 +981,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 }
                 id<MTLAccelerationStructureCommandEncoder> m3rt_acc = want == 1 ? m3rt_enc : nil;
                 if (kind == K_BUILD_BOTTOM) {
-                    if (o[1] & 0x100)
+                    if ((o[1] & 0x100) && mtl4_rt_m3_refit_skip())
+                        atomic_fetch_add_explicit(&mtl4_rt_m3_k[7], 1, memory_order_relaxed);   // (in place: the structure keeps its last shape)
+                    else if (o[1] & 0x100)
                         [m3rt_acc refitAccelerationStructure:OBJ(o[0]) descriptor:rt_bottom(o + 5, o[3], o[1], o[4])
                             destination:nil scratchBuffer:rt_scratch scratchBufferOffset:rt_at
                             options:MTLAccelerationStructureRefitOptionVertexData];
