@@ -262,6 +262,22 @@ if [ "$WINE_IS_ARM64" = 1 ]; then
         fi
     fi
     export WINEPREFIX
+    # WINMAC_ARM64_MSC=rosetta (opt-in): convert shaders with the converter the Rosetta 2 run uses (D3DMetal's, from
+    # GPTK 4.0 beta 4, a fat binary) instead of the standalone Metal Shader Converter in /usr/local/lib (4.0.3, an
+    # older build). Hardware rays faulted the GPU (timeouts, iogpu=3/4) only on ARM64, where only the converter differed.
+    if [ "${WINMAC_ARM64_MSC:-}" = rosetta ]; then
+        _msc_rosetta=
+        for _cand in "$ROOT/target/wine-cx" "$HOME/Library/Caches/winmac-macos/target/wine-cx"; do
+            _cand="$_cand/lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"
+            if [ -f "$_cand" ] && file -bL "$_cand" 2>/dev/null | grep -q arm64; then _msc_rosetta="$_cand"; break; fi
+        done
+        if [ -n "$_msc_rosetta" ]; then
+            export WINMAC_MSC_LIB="$_msc_rosetta"
+            echo "WINMAC_ARM64_MSC=rosetta: shader converter $WINMAC_MSC_LIB" >&2
+        else
+            echo "WINMAC_ARM64_MSC=rosetta: no fat D3DMetal converter under target/wine-cx; keeping ${WINMAC_MSC_LIB:-the default}" >&2
+        fi
+    fi
     export LMISXH_AKMOCL_EFLAGS="${LMISXH_AKMOCL_EFLAGS:-0}"
     # ViceHook patches WinMac's own code with x86 jumps (its texture hook on the storage factory's OpenFile): the
     # ARM64EC winmac.exe faults on them (0xc000001d). Mods load on Rosetta 2 only; WINMAC_ARM64_MODS=1 tries anyway.

@@ -3201,6 +3201,7 @@ static struct {
     void (*FloatToUnorm)(IRCompiler *, bool);
     void (*PayloadReadWA)(IRCompiler *, bool);
     void (*ShaderDetection)(IRCompiler *, bool);
+    void (*ReduceSinCos)(IRCompiler *, bool); // looked up only to name the converter build in the log
 } ir;
 static pthread_mutex_t converter_lock = PTHREAD_MUTEX_INITIALIZER;
 // mac: one conversion at a time. D3DMetal's converter (GPTK 4.0 beta 4) gave
@@ -3262,10 +3263,13 @@ static int load_converter(char *err, size_t errlen)
             *(void **)&ir.FloatToUnorm = dlsym(h, "_Z27IRCompilerPatchFloatToUnormP10IRCompilerb");
             *(void **)&ir.PayloadReadWA = dlsym(h, "_Z32IRCompilerEnableGOSPayloadReadWAP10IRCompilerb");
             *(void **)&ir.ShaderDetection = dlsym(h, "_Z31IRCompilerEnableShaderDetectionP10IRCompilerb");
+            // Only to name the build in the log: D3DMetal's converter has this entry, the standalone 4.0.3 does not.
+            *(void **)&ir.ReduceSinCos = dlsym(h, "_Z36IRCompilerReduceLargeSinCosArgumentsP10IRCompilerb");
         }
         // Last: the other calls test this one to know the table is whole.
         SYM(CompilerCreate, "IRCompilerCreate")
 #undef SYM
+        if (ok) fprintf(stderr, "winmac_metal: shader converter %s (%s)\n", path, ir.ReduceSinCos ? "D3DMetal's build" : "standalone build");
     }
     pthread_mutex_unlock(&converter_lock);
     return ok;
