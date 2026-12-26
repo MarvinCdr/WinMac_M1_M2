@@ -454,7 +454,14 @@ run_pack_pipelines_step() {
     _mode="$2"
     _jobs="$3"
     if [ -n "${NATIVE_WINMAC:-}" ]; then
-        run_logged_step "$_log" env WINMAC_PREBUILD=1 WINMAC_PREWARM="$_mode" "$NATIVE_WINMAC" translate --cache --pipelines --jobs "$_jobs" "$native_pack"
+        run_logged_step "$_log" env WINMAC_PREBUILD=1 WINMAC_PREWARM="$_mode" "$NATIVE_WINMAC" translate --cache --pipelines --jobs "$_jobs" "$native_pack" && return 0
+        _native_rc=$?
+        # Killed by a signal (a segfault seen on a 16 GB M2 Pro, macOS 27.2 26B123, always at the same pipeline):
+        # what the native step finished stays cached, and Wine's winmac.exe prepares the rest.
+        [ "$_native_rc" -gt 128 ] && [ "$_native_rc" != 130 ] || return "$_native_rc"
+        echo "Native pipeline preparation stopped (signal $((_native_rc - 128))): Wine prepares the rest (WINMAC_NATIVE_PREBUILD=0 skips the native step)." | tee -a "$_log" >&2
+        ensure_windows_build || return 1
+        run_logged_step "$_log" env WINMAC_PREBUILD=1 WINMAC_PREWARM="$_mode" "$WINE" "$target_dir/$TARGET/release/winmac.exe" translate --cache --pipelines --jobs "$_jobs" "$pack"
     else
         ensure_windows_build || return 1
         run_logged_step "$_log" env WINMAC_PREBUILD=1 WINMAC_PREWARM="$_mode" "$WINE" "$target_dir/$TARGET/release/winmac.exe" translate --cache --pipelines --jobs "$_jobs" "$pack"
