@@ -231,6 +231,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         id<MTLCommandBuffer> m3rt_cb = nil;
         id m3rt_enc = nil;
         int m3rt_kind = 0, m3rt_cmp_dirty = 0;
+        // WINMAC_MTL4_RT_M3_LEAN=1: what the passes of the open compute encoder wrote since its last barrier (buffer, range);
+        // a pass takes the barrier only when it reads one of those buffers or writes over one of those ranges.
+        const void *m3rt_w_obj[16]; u64 m3rt_w_lo[16], m3rt_w_hi[16]; int m3rt_w_n = 0;
         u64 m3rt_used = 0;
         int m3rt_fenced = 0;
         // A submission's runs, the commands in them and the CPU time encoding them (a line when it is long).
@@ -694,7 +697,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         [m3rt_enc endEncoding]; \
         m3rt_enc = nil; m3rt_fenced = 1; \
     } \
-    m3rt_kind = 0; m3rt_cmp_dirty = 0; \
+    m3rt_kind = 0; m3rt_cmp_dirty = 0; m3rt_w_n = 0; \
 } while (0)
 // WINMAC_MTL4_RT_M3: ends a run's Metal 3 command buffer; what the Metal 4 queue is given after it waits for it.
 #define M4_RT_M3_END() do { \
@@ -944,7 +947,38 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     if (m3rt_fenced) [m3rt_enc waitForFence:mtl4_rt_m3_fence];
                     m3rt_kind = want;
                 }
-                if (want == 2 && m3rt_cmp_dirty) [(id<MTLComputeCommandEncoder>)m3rt_enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                if (want == 2 && m3rt_cmp_dirty) {
+                    int need = 1;
+                    if (mtl4_rt_m3_lean_on() && (kind == K_RT_DECODE || kind == K_RT_POSITIONS)) {
+                        // The buffers this pass reads, and the range it writes (as the checks below size them).
+                        const void *rd[3] = { 0, 0, 0 }; const void *wo = 0; u64 wlo = 0, whi = ~0ull;
+                        if (kind == K_RT_DECODE) {
+                            u64 dt = (o[0] == 0 || o[0] == 2) ? (o[5] + 1) / 2 : o[5];
+                            rd[0] = (__bridge const void *)OBJ(o[1]); wo = (__bridge const void *)OBJ(o[3]); wlo = o[4]; whi = o[4] + 12 * dt;
+                        } else {
+                            const u64 *g = o + 6;
+                            rd[0] = g[0] ? (__bridge const void *)OBJ(g[0]) : 0;
+                            rd[1] = (g[6] && g[4]) ? (__bridge const void *)OBJ(g[4]) : 0;
+                            rd[2] = g[9] ? (__bridge const void *)OBJ(g[9]) : 0;
+                            wo = (__bridge const void *)OBJ(o[0]); wlo = o[1]; whi = o[1] + o[2] + 36 * (o[3] + g[7]);
+                        }
+                        need = m3rt_w_n >= 16;
+                        for (int i = 0; i < m3rt_w_n && !need; i++) {
+                            if (m3rt_w_obj[i] == rd[0] || m3rt_w_obj[i] == rd[1] || m3rt_w_obj[i] == rd[2]) need = 1;
+                            else if (m3rt_w_obj[i] == wo && wlo < m3rt_w_hi[i] && m3rt_w_lo[i] < whi) need = 1;
+                        }
+                        if (need) m3rt_w_n = 0;
+                        else atomic_fetch_add_explicit(&mtl4_rt_m3_k[6], 1, memory_order_relaxed);
+                        m3rt_w_obj[m3rt_w_n] = wo; m3rt_w_lo[m3rt_w_n] = wlo; m3rt_w_hi[m3rt_w_n] = whi; m3rt_w_n++;
+                    }
+                    if (need) [(id<MTLComputeCommandEncoder>)m3rt_enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                } else if (want == 2 && mtl4_rt_m3_lean_on() && (kind == K_RT_DECODE || kind == K_RT_POSITIONS)) {
+                    m3rt_w_n = 0;       // the encoder's first pass: what it writes is the first entry
+                    const void *wo = (__bridge const void *)OBJ(kind == K_RT_DECODE ? o[3] : o[0]);
+                    u64 wlo = kind == K_RT_DECODE ? o[4] : o[1];
+                    u64 whi = kind == K_RT_DECODE ? o[4] + 12 * ((o[0] == 0 || o[0] == 2) ? (o[5] + 1) / 2 : o[5]) : o[1] + o[2] + 36 * (o[3] + o[6 + 7]);
+                    m3rt_w_obj[0] = wo; m3rt_w_lo[0] = wlo; m3rt_w_hi[0] = whi; m3rt_w_n = 1;
+                }
                 id<MTLAccelerationStructureCommandEncoder> m3rt_acc = want == 1 ? m3rt_enc : nil;
                 if (kind == K_BUILD_BOTTOM) {
                     if (o[1] & 0x100)
