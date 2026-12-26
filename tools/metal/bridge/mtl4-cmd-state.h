@@ -217,22 +217,7 @@ static void mtl4_rt_m3_release(u64 v)
 // Submission scratch buffers kept resident past a split (M4_FLUSH_MID_CB), and the runs' GPU time since the last line.
 static _Atomic u64 mtl4_rt_m3_kept, mtl4_rt_m3_gpu_ns, mtl4_rt_m3_done, mtl4_rt_m3_said_ns;
 // What the runs held since the last line: bottom builds, bottom refits, top builds, top refits, copies/compactions, passes.
-static _Atomic u64 mtl4_rt_m3_k[8];      // [6]: barriers WINMAC_MTL4_RT_M3_LEAN left out; [7]: refits WINMAC_MTL4_RT_M3_REFIT_EVERY left out
-// WINMAC_MTL4_RT_M3_REFIT_EVERY=N (opt-in, 2-8): bottom-level refits (in place: skinned people, swaying plants, bent cars)
-// run in one of every N calls; the others are left out and the structure keeps its last shape for those frames.
-// Full builds (what is new, what moved too much) and every top level still run: walls and streets stay exact.
-static int mtl4_rt_m3_refit_skip(void)
-{
-    static int every = -1;
-    static _Atomic u64 calls;
-    if (every < 0) {
-        const char *e = getenv("WINMAC_MTL4_RT_M3_REFIT_EVERY");
-        int v = e ? atoi(e) : 0;
-        every = v >= 2 && v <= 8 ? v : 0;
-        if (every) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3_REFIT_EVERY=%d: bottom-level refits run in one of every %d calls\n", every, every);
-    }
-    return every && atomic_fetch_add_explicit(&calls, 1, memory_order_relaxed) % (u64)every != 0;
-}
+static _Atomic u64 mtl4_rt_m3_k[7];      // [6]: barriers WINMAC_MTL4_RT_M3_LEAN left out
 static int mtl4_rt_m3_lean_on(void)
 {
     static int v = -1;
@@ -253,13 +238,13 @@ static void mtl4_rt_m3_account(double start, double end)
     if (now - said < 5000000000ull || !atomic_compare_exchange_strong(&mtl4_rt_m3_said_ns, &said, now)) return;
     atomic_fetch_sub(&mtl4_rt_m3_done, n);
     atomic_fetch_sub(&mtl4_rt_m3_gpu_ns, sum);
-    u64 k[8];
-    for (int i = 0; i < 8; i++) k[i] = atomic_exchange(&mtl4_rt_m3_k[i], 0);
+    u64 k[7];
+    for (int i = 0; i < 7; i++) k[i] = atomic_exchange(&mtl4_rt_m3_k[i], 0);
     fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3: %llu runs in %.1f s, %.1f ms of GPU (%.2f ms a run); scratch kept past a split %llu; "
-            "bottom built %llu refit %llu, top built %llu refit %llu, copies %llu, passes %llu (barriers left out %llu, refits left out %llu)\n",
+            "bottom built %llu refit %llu, top built %llu refit %llu, copies %llu, passes %llu (barriers left out %llu)\n",
             n, (now - said) / 1e9, sum / 1e6, n ? sum / 1e6 / n : 0.0, (unsigned long long)atomic_load(&mtl4_rt_m3_kept),
             (unsigned long long)k[0], (unsigned long long)k[1], (unsigned long long)k[2], (unsigned long long)k[3],
-            (unsigned long long)k[4], (unsigned long long)k[5], (unsigned long long)k[6], (unsigned long long)k[7]);
+            (unsigned long long)k[4], (unsigned long long)k[5], (unsigned long long)k[6]);
 }
 static int mtl4_rt_m3_on(void)
 {
