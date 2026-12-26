@@ -31,7 +31,7 @@
 > The upscaler and frame generation chosen in F10 win over the launcher: leave F10's upscaler on *default* to use the launcher's FSR 4.
 >
 > **Known problems**
-> - A crash while *Preparing shaders* before the game starts (seen on a 16 GB M2 Pro): set `WINMAC_NATIVE_PREBUILD=0` in Extra switches.
+> - Native ARM64 (CrossArch): pipeline preparation crashes or stalls at the same pipeline (seen on a 16 GB M2 Pro with Apple's standalone converter in /usr/local/lib): turn on **Native ARM64: Rosetta's shader converter** (`WINMAC_ARM64_MSC=rosetta`), or play on Rosetta 2. On Rosetta, a crash while *Preparing shaders*: `WINMAC_NATIVE_PREBUILD=0`.
 > - Benchmark scenes (Benchmarks page) can hang the GPU on M2 with hardware rays right after the scene teleports; macOS's own windows may flicker. Use No rays for scenes until this is fixed.
 > - Generic USB PS2-style pad (0079:0006) with crossed right stick: `WINMAC_PAD_RIGHT_SWAP=1 WINMAC_PAD_R1_FIRE=1` in Extra switches.
 
