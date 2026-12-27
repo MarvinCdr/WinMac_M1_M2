@@ -24,25 +24,49 @@
 > - `WINMAC_NO_HANG_WATCHDOG=1`: long world loads on slow Macs no longer end in the title's own watchdog crash.
 > - Native ARM64 (CrossArch): `WINMAC_ARM64_MSC=rosetta` converts shaders with the same converter as Rosetta (fixed GPU failures with rays).
 >
-> **Full ray tracing on M1/M2:** Lighting *Hardware rays*, and in Extra switches:
+> ### Recommended config: about 20-30 real fps
+>
+> Tested on our M2 Pro (32 GB) and on a friend's 16 GB Mac: about **20-30 real fps** depending on the scene (our logged sessions: 19.9-20.5 fps on average, GPU 49-51 ms a frame, no GPU errors). Real frames only, frame generation off.
+>
+> | Where | Setting |
+> |---|---|
+> | Play | Runtime **CrossArch** (native ARM64), with *Native ARM64: Rosetta's shader converter* on (`WINMAC_ARM64_MSC=rosetta`) |
+> | Display | Output **1152 × 648** (or 1280 × 720), render **54%**, upscaler **FSR 4 Lite (pixel fix)**, scaling filter **Edge**, frame generation **off** |
+> | Graphics | Lighting **Hardware rays**, crowds **40%**, traffic **40%**, draw distance **70%**, depth of field off, heat haze off, wait for culling off |
+> | Advanced graphics | Anisotropic 16, grass 0.4, small-object culling 3, corner shading samples 1, water reflections low + screen reflections off, ray-traced dynamic shadows off, long shadows off, tinted shadows off, particle shadows off, tree tessellation off, fine volumetric fog off, sharpen 1.0 |
+> | ZverDVD + rays | Render workers 6, *Rectangles without mesh emulation* on (`WINMAC_METAL_RECT_VERTEX=1`), *Even texture work across threads* on (`WINMAC_METAL_DETILE_BYTES=1`) |
+> | Extra switches | `WINMAC_METAL_BARRIER_REACH=1 WINMAC_METALFX_TEMPORAL_CLAMP=1 WINMAC_LIGHTING_QUALITY=2 WINMAC_NO_HANG_WATCHDOG=1` |
+>
+> On 16 GB keep the launcher's `WINMAC_SET=16gb` (added by itself) and lower draw distance or crowds if the Mac starts swapping.
+>
+> ### The ray-tracing problem on M1/M2, and the fix we are working on
+>
+> **The problem.** M1 and M2 (Apple GPU families 7 and 8) have no ray-tracing hardware: Metal runs rays in software there. Upstream WinMac builds the game's ray structures on the Metal 4 queue, and on these chips Metal 4 cannot build them: the builds do nothing and the structures stay empty. Every ray then misses everything. That is why the config above is fast, but it is also why **interiors look wrong by day**: rooms, shops and bathrooms get blue, purple or white blotches, because every ray "sees the sky" through walls and roofs. Outdoors it mostly looks right.
+>
+> **The fix.** `WINMAC_MTL4_RT_M3=2` builds the ray structures on a Metal 3 queue, where M1/M2 can build them. Rays now hit real geometry: interiors are lit correctly, reflections and shadows are real.
+>
+> **The cost.** Real rays are real work for a GPU without ray-tracing hardware: building the structures (~6 ms a frame) plus the tracing itself in software. On our M2 Pro the same settings go from about **20 fps** (empty rays) to about **14 fps** (real rays), GPU ~50 → ~70 ms a frame. We are working on bringing that cost down (fewer and grouped build passes, faster tracing that keeps the picture exact), measured one step at a time. `WINMAC_MTL4_RT_M3_LEAN=1` is the first step: it leaves out about three quarters of the build barriers.
+>
+> **How to apply it** (on top of the recommended config): add to Extra switches
 >
 > ```
 > WINMAC_MTL4_RT_M3=2
 > WINMAC_MTL4_RT_M3_LEAN=1
 > WINMAC_METAL_NULL_GUARD=1
 > WINMAC_METAL_INIT_PROBE_RAYS=1
+> WINMAC_FSR4_MTL4_INLINE=0
 > ```
 >
-> With **FSR 4** add `WINMAC_FSR4_MTL4_INLINE=0` (in line on the Metal 4 queue, the GPU faulted as the world appeared). If FSR 4 then freezes for ~4 s again and again (seen upstream on a 16 GB Mac, #452), use MetalFX instead. Interiors by day are the check: no sky-coloured blotches.
+> (`WINMAC_FSR4_MTL4_INLINE=0` only with FSR 4: in line on the Metal 4 queue the GPU faulted as the world appeared. If FSR 4 then freezes for ~4 s again and again, seen upstream on a 16 GB Mac (#452), use MetalFX and drop that line.) The check: walk into a shop by day; no sky-coloured blotches. To go back to the fast config, remove these lines.
 >
-> **Do not combine with full rays on M1/M2** (fatal GPU faults or a wrong picture on our M2 Pro): `WINMAC_METAL_RT_TOP_REFIT`, `WINMAC_METAL_RT_SKIP_STATIC_TLAS`, `WINMAC_METAL_RT_FAST_TRACE=1` (yellow-green interiors), `WINMAC_METAL_RT_COALESCE_CALLS`, `WINMAC_METAL_MESH_PULL`, `WINMAC_METAL_COPIES_IN_COMPUTE`, `WINMAC_METAL_NOFENCE`.
+> **Do not combine with the fix on M1/M2** (fatal GPU faults or a wrong picture on our M2 Pro): `WINMAC_METAL_RT_TOP_REFIT`, `WINMAC_METAL_RT_SKIP_STATIC_TLAS`, `WINMAC_METAL_RT_FAST_TRACE=1` (yellow-green interiors), `WINMAC_METAL_RT_COALESCE_CALLS`, `WINMAC_METAL_MESH_PULL`, `WINMAC_METAL_COPIES_IN_COMPUTE`, `WINMAC_METAL_NOFENCE`.
 >
-> **Suggested settings** (Settings in WinMac.app)
+> **Other starting points** (Settings in WinMac.app)
 >
 > | Mac | Start from | Then |
 > |---|---|---|
-> | **16 GB** | Play → *Cool and quiet* (sets `WINMAC_SET=16gb`) | Output 1280 × 720, render 50%, crowds/traffic 20-30%, draw distance 50%. *No rays (fill)* is the fast choice; full rays on 16 GB are not tested by us. Close other apps. |
-> | **32 GB** | CrossArch, output 1280 × 720, render 54%, FSR 4 Lite (pixel fix), scaling filter Edge, Hardware rays with the switches above | M2 Pro 32 GB, v0.1.18, full rays: about 14 real fps, GPU ~70 ms a frame. Upstream v0.1.19 with the same settings but empty rays (wrong interiors): 17.2 real fps, GPU 59 ms. |
+> | **16 GB, lowest load** | Play → *Cool and quiet* (sets `WINMAC_SET=16gb`) | Output 1280 × 720, render 50%, crowds/traffic 20-30%, draw distance 50%, Lighting *No rays (fill)*. Close other apps. |
+> | **Upstream v0.1.19, no fork switches** | CrossArch, 1280 × 720, render 54%, FSR 4 Lite (pixel fix), Hardware rays (empty rays) | M2 Pro 32 GB: 17.2 real fps, GPU 59 ms. |
 >
 > The upscaler and frame generation chosen in F10 win over the launcher: leave F10's upscaler on *default* to use the launcher's choice.
 >
