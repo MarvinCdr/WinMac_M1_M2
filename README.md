@@ -11,28 +11,45 @@
 
 > ## WinMac M1/M2 (this fork)
 >
-> [WinMac](https://github.com/sahib453/WinMac) v0.1.18 plus changes tuned on an **M2 Pro, 32 GB** (Apple family 8: no ray-tracing or mesh hardware). Every change is a switch, **off by default**; with nothing turned on it runs as upstream. Installation is the same as upstream: `./setup.sh`, then WinMac.app.
+> **Current version: [WinMac](https://github.com/sahib453/WinMac) v0.1.19** (26 Dec 2026) plus changes tuned on an **M2 Pro, 32 GB** (Apple family 8: no ray-tracing or mesh hardware). Every change is a switch, **off by default**; with nothing turned on it runs as upstream v0.1.19. The previous version stays in branch `m2pro-v0.1.18`.
+>
+> **Install:** as upstream: `./setup.sh` (Rosetta 2) or `tools/macos/setup-arm64.sh` (native ARM64, CrossArch), then `Build Launcher.command`, then WinMac.app.
+> **Update** an existing clone: close WinMac, then `git checkout main && git pull`, build again as above. The first start after an update translates every shader again (a few minutes, once).
 >
 > **What it adds**
-> - Hardware rays on M1/M2: `WINMAC_MTL4_RT_M3=2` (launcher: Hardware rays, *On, batched*) builds ray structures on a Metal 3 queue, since Metal 4 cannot build them on Apple 7/8. No GPU failures in our sessions.
+> - **Real hardware rays on M1/M2.** Upstream's Metal 4 queue cannot build ray structures on Apple 7/8, so rays hit nothing: fast, but rooms are lit sky-blue or purple by day. `WINMAC_MTL4_RT_M3=2` builds them on a Metal 3 queue (Settings, tab **ZverDVD + rays**: *Ray structures on the Metal 3 queue → On, batched*). `WINMAC_MTL4_RT_M3_LEAN=1` leaves out about three quarters of those builds' barriers.
 > - Speed-ups ported from ZverDVD (GPL-3.0), each a switch: Settings, tab **ZverDVD + rays**.
 > - **Advanced graphics** tab: settings of the game's own file its menus do not show (grass, small-object culling, water reflections...).
-> - More output sizes (16:9 and 16:10), a frame-rate limit, render scale down to 33%, 5% steps for density and draw distance.
+> - More output sizes (16:9 and 16:10), a frame-rate limit, render scale down to 33%, 5% steps for density and draw distance, an **Edge** scaling filter.
 > - `WINMAC_NO_HANG_WATCHDOG=1`: long world loads on slow Macs no longer end in the title's own watchdog crash.
-> - Native ARM64 (CrossArch): `WINMAC_ARM64_MSC=rosetta` converts shaders with the same converter as Rosetta (fixed GPU failures with rays), and a step over a loading-screen trap.
+> - Native ARM64 (CrossArch): `WINMAC_ARM64_MSC=rosetta` converts shaders with the same converter as Rosetta (fixed GPU failures with rays).
+>
+> **Full ray tracing on M1/M2:** Lighting *Hardware rays*, and in Extra switches:
+>
+> ```
+> WINMAC_MTL4_RT_M3=2
+> WINMAC_MTL4_RT_M3_LEAN=1
+> WINMAC_METAL_NULL_GUARD=1
+> WINMAC_METAL_INIT_PROBE_RAYS=1
+> ```
+>
+> With **FSR 4** add `WINMAC_FSR4_MTL4_INLINE=0` (in line on the Metal 4 queue, the GPU faulted as the world appeared). If FSR 4 then freezes for ~4 s again and again (seen upstream on a 16 GB Mac, #452), use MetalFX instead. Interiors by day are the check: no sky-coloured blotches.
+>
+> **Do not combine with full rays on M1/M2** (fatal GPU faults or a wrong picture on our M2 Pro): `WINMAC_METAL_RT_TOP_REFIT`, `WINMAC_METAL_RT_SKIP_STATIC_TLAS`, `WINMAC_METAL_RT_FAST_TRACE=1` (yellow-green interiors), `WINMAC_METAL_RT_COALESCE_CALLS`, `WINMAC_METAL_MESH_PULL`, `WINMAC_METAL_COPIES_IN_COMPUTE`, `WINMAC_METAL_NOFENCE`.
 >
 > **Suggested settings** (Settings in WinMac.app)
 >
 > | Mac | Start from | Then |
 > |---|---|---|
-> | **16 GB** | Play → *Cool and quiet* (sets `WINMAC_SET=16gb`) | Output 1280 × 720, Lighting *No rays (fill)*, crowds/traffic 20-40%. Close other apps. Rays on 16 GB: not tested by us. |
-> | **32 GB** | Output 1408 × 792, Render quality 55%, Upscaler FSR 4 Lite (Setup → FSR 4), Hardware rays + *On, batched* | Measured on an M2 Pro 32 GB, 17 min outdoors: 13.1 real fps (p5 10.7), GPU 77 ms a frame, frame generation on. No rays is lighter. |
+> | **16 GB** | Play → *Cool and quiet* (sets `WINMAC_SET=16gb`) | Output 1280 × 720, render 50%, crowds/traffic 20-30%, draw distance 50%. *No rays (fill)* is the fast choice; full rays on 16 GB are not tested by us. Close other apps. |
+> | **32 GB** | CrossArch, output 1280 × 720, render 54%, FSR 4 Lite (pixel fix), scaling filter Edge, Hardware rays with the switches above | M2 Pro 32 GB, v0.1.18, full rays: about 14 real fps, GPU ~70 ms a frame. Upstream v0.1.19 with the same settings but empty rays (wrong interiors): 17.2 real fps, GPU 59 ms. |
 >
-> The upscaler and frame generation chosen in F10 win over the launcher: leave F10's upscaler on *default* to use the launcher's FSR 4.
+> The upscaler and frame generation chosen in F10 win over the launcher: leave F10's upscaler on *default* to use the launcher's choice.
 >
 > **Known problems**
 > - Native ARM64 (CrossArch): pipeline preparation crashes or stalls at the same pipeline (seen on a 16 GB M2 Pro with Apple's standalone converter in /usr/local/lib): turn on **Native ARM64: Rosetta's shader converter** (`WINMAC_ARM64_MSC=rosetta`), or play on Rosetta 2. On Rosetta, a crash while *Preparing shaders*: `WINMAC_NATIVE_PREBUILD=0`.
-> - Benchmark scenes (Benchmarks page) can hang the GPU on M2 with hardware rays right after the scene teleports; macOS's own windows may flicker. Use No rays for scenes until this is fixed.
+> - The first Play right after the shader pack can end without the game starting ("View Log"): close WinMac, end leftover `wine` processes (or restart the Mac), and press Play again.
+> - Benchmark scenes (Benchmarks page) can hang the GPU on M2 with hardware rays right after the scene teleports. Use No rays for scenes.
 > - Generic USB PS2-style pad (0079:0006) with crossed right stick: `WINMAC_PAD_RIGHT_SWAP=1 WINMAC_PAD_R1_FIRE=1` in Extra switches.
 
 ---
