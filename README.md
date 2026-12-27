@@ -39,6 +39,37 @@
 >
 > On 16 GB keep the launcher's `WINMAC_SET=16gb` (added by itself) and lower draw distance or crowds if the Mac starts swapping.
 >
+> ### Upscaler and scaling filter: what they are and which to pick
+>
+> The picture goes through two separate steps, set in two separate places:
+>
+> 1. **Upscaler** (Display → *Upscaler*): the game draws at the *render* size (54% of 1152 × 648 is about 624 × 352) and the upscaler rebuilds it at the *output* size, using earlier frames and motion vectors. This is where the speed comes from: the GPU shades about 3.4 times fewer pixels.
+> 2. **Scaling filter** (Display → *Scaling filter*): the finished output picture is then stretched to your window or screen (for example 1152 × 648 to a 3024 × 1890 Retina screen). It does not add detail; it only decides how clean that last stretch looks.
+>
+> **Upscalers, as seen on our M2 Pro:**
+>
+> | Upscaler | What it is | On M1/M2 |
+> |---|---|---|
+> | **FSR 4 Lite + pixel fix** (recommended) | AMD's FSR 4 machine-learning upscaler, light INT8 model, plus the port's fix: a wider filter where the history is thrown away, so edges that just appeared (turning the camera, things moving in front) do not show as blocky pixels | Best picture for its cost; the one we play with. Needs FSR 4 installed (Setup → FSR 4). |
+> | **FSR 4 Lite** | The same model without the fix | Same speed; can show blocky pixels where the picture changes fast. Use it if the pixel fix looks too soft to you. |
+> | FSR 4.1.1 full / exact / lossy | The bigger model | More GPU time: too heavy for M1/M2 at these frame rates. |
+> | FSR 4 reduced grid (`-rg`) | Lite or full on a reduced grid, lossy | Not tested by us. |
+> | **MetalFX temporal** | Apple's temporal upscaler, built into macOS | A little lighter, nothing to install, softer picture with more shimmer than FSR 4. The safe choice if FSR 4 gives trouble (freezes, GPU faults, memory on 16 GB). |
+> | MetalFX spatial / Bilinear | Single-frame scaling, no history | Fastest, clearly blurrier. Last resort. |
+>
+> Our own A/B (18 Dec, older build, not the same output size, so only a hint): MetalFX 736 × 416 → 1280 × 720 ran at 13.6 fps; FSR 4 Lite 1120 × 624 → 1920 × 1080 at 11.1 fps, and we kept FSR 4 for its picture. At the same render size FSR 4 Lite costs only a little more than MetalFX.
+>
+> **Scaling filters:**
+>
+> | Filter | What it does | Notes |
+> |---|---|---|
+> | **Edge** (recommended) | Our own edge-following scaler: one pass that follows the local edge over 12 taps, and a single bilinear tap where the area is flat | Sharp, clean edges without MetalFX's over-sharpening. Upstream measured 0.7 ms a frame less than MetalFX on an M4 Pro. On our M2 Pro: same fps as before within noise (15.5 vs 16.0 fps, GPU 64 vs 66 ms), and a slightly cleaner picture. Metal 4 path and SDR only (it falls back to MetalFX otherwise). |
+> | MetalFX | Apple's spatial scaler, with a copy before and a full-screen pass after it | Sharper, can look over-sharpened; about 1 ms a frame (twice with frame generation). |
+> | Linear | Plain bilinear | Cheapest; a bit soft. WinMac's default on M1/M2. |
+> | Nearest | Copies pixels | Blocky, uneven edges unless the screen is a whole multiple of the output size. |
+>
+> **Why this combination:** a low render size (54%) is the biggest speed-up on a GPU this busy; FSR 4 Lite with the pixel fix gives back the most detail from it with the fewest artefacts; Edge stretches the result to the screen cleanly for almost nothing. Remember that the upscaler and frame generation chosen in the in-game F10 menu win over the launcher: leave F10's upscaler on *default*.
+>
 > ### The ray-tracing problem on M1/M2, and the fix we are working on
 >
 > **The problem.** M1 and M2 (Apple GPU families 7 and 8) have no ray-tracing hardware: Metal runs rays in software there. Upstream WinMac builds the game's ray structures on the Metal 4 queue, and on these chips Metal 4 cannot build them: the builds do nothing and the structures stay empty. Every ray then misses everything. That is why the config above is fast, but it is also why **interiors look wrong by day**: rooms, shops and bathrooms get blue, purple or white blotches, because every ray "sees the sky" through walls and roofs. Outdoors it mostly looks right.
