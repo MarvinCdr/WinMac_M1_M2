@@ -1720,6 +1720,7 @@ static id<MTLFXFrameInterpolator> mfx_get_frame_interpolator(
 //         2: the present filter (0 nearest, 1 linear, 2 MetalFX spatial, 3 as WINMAC_METAL_PRESENT_FILTER says);
 //         3: frame interpolation's mended motion vectors and real camera (0 off, 1 on, 2 as WINMAC_METALFX_FG_CLEAN says).
 #define PANELS 4
+static os_unfair_lock panel_lock = OS_UNFAIR_LOCK_INIT;  // v0.1.19: the Metal 4 present snapshots panels under it
 static id<MTLTexture> panel_tex[PANELS];
 static u64 panel_place[PANELS], panel_inset[PANELS];
 static int panels_shown;
@@ -1768,15 +1769,22 @@ static NTSTATUS panel(void *p)
             [t replaceRegion:MTLRegionMake2D(0, 0, a->width, a->height) mipmapLevel:0
                    withBytes:(const void *)(uintptr_t)a->pixels bytesPerRow:a->pitch];
             make_resident(t);
-            if (panel_tex[a->slot]) panel_retire(panel_tex[a->slot]);
-            else panels_shown++;
+            os_unfair_lock_lock(&panel_lock);
+            id<MTLTexture> old_panel = panel_tex[a->slot];
+            if (!old_panel) panels_shown++;
             panel_tex[a->slot] = t;
             panel_place[a->slot] = a->place;
             panel_inset[a->slot] = a->inset;
+            os_unfair_lock_unlock(&panel_lock);
+            if (old_panel) panel_retire(old_panel);
             a->ok = 1;
         } else if (a->op == 1 && a->slot < PANELS) {
-            if (panel_tex[a->slot]) panels_shown--, panel_retire(panel_tex[a->slot]);
+            os_unfair_lock_lock(&panel_lock);
+            id<MTLTexture> old_panel = panel_tex[a->slot];
+            if (old_panel) panels_shown--;
             panel_tex[a->slot] = nil;
+            os_unfair_lock_unlock(&panel_lock);
+            if (old_panel) panel_retire(old_panel);
             a->ok = 1;
         } else if (a->op == 2 && a->slot == 0) {
             mfx_fg_init();
