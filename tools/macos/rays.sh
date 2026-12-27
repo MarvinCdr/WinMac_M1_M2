@@ -79,5 +79,14 @@ fi
 # stand-ins for rays that never hit are off: WINMAC_AMBIENT (an even fill light) and WINMAC_ALPHA_LIGHT (clears the
 # fog and glass light volume). WINMAC_AMBIENT=estimate WINMAC_ALPHA_LIGHT=0 put the launcher's back.
 d WINMAC_RAY_SKIP 0
+# WINMAC_RT_FILL=1 (local, opt-in): keep the screen estimate on with rays, as a cap: what the title's resolve left
+# counts up to WINMAC_AMBIENT_LEFT times the estimate (1.5), reflections held to WINMAC_AMBIENT_REFLECT of the light
+# around (0.5). On an M1/M2 without WINMAC_MTL4_RT_M3 the rays hit nothing and indoor light is the sky's: the cap
+# brings rooms back to their own light. The launcher drops WINMAC_AMBIENT with Hardware rays, so this has its own name.
+if [ "${WINMAC_RT_FILL:-0}" = 1 ]; then
+  export WINMAC_AMBIENT=estimate
+  d WINMAC_AMBIENT_LEFT 1.5
+  d WINMAC_AMBIENT_REFLECT 0.5
+fi
 d WINMAC_AMBIENT ''
 d WINMAC_ALPHA_LIGHT ''

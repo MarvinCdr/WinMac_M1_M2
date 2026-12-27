@@ -904,13 +904,13 @@ static SETTINGS_APPLY: AtomicUsize = AtomicUsize::new(0);
 static SETTINGS_ASK: AtomicUsize = AtomicUsize::new(0);
 
 extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32) -> u64 {
-    // SAFETY: the title's settings block, writable on the applying thread.
-    unsafe { winmac_hle::settings::applying(settings as *mut u8) };
+    // Our title quality switches (WINMAC_LIGHTING_QUALITY, ...); `applied` below runs `applying` itself.
     write_title_fields(settings);
     // SAFETY: original function with its own arguments.
     let original: extern "system" fn(usize, usize, u32) -> u64 =
         unsafe { std::mem::transmute(SETTINGS_APPLY.load(Ordering::Acquire)) };
-    original(manager, settings, flag)
+    // SAFETY: the title's manager and settings block, writable on the applying thread.
+    unsafe { winmac_hle::settings::applied(manager, settings as *mut u8, || original(manager, settings, flag)) }
 }
 
 extern "system" fn settings_asked(manager: usize) -> u64 {
@@ -920,6 +920,18 @@ extern "system" fn settings_asked(manager: usize) -> u64 {
     let original: extern "system" fn(usize) -> u64 =
         unsafe { std::mem::transmute(SETTINGS_ASK.load(Ordering::Acquire)) };
     original(manager)
+}
+
+static HDR_SUPPORTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the title's screen takes HDR: no while the player has HDR off in the settings menu.
+extern "system" fn hdr_supported() -> u8 {
+    if winmac_hle::settings::hdr_held_off() {
+        return 0;
+    }
+    // SAFETY: the original function, which takes nothing.
+    let original: extern "system" fn() -> u8 = unsafe { std::mem::transmute(HDR_SUPPORTED.load(Ordering::Acquire)) };
+    original()
 }
 
 /// Detours `frame_settings_mgr_apply` and `frame_settings_mgr_needs_update`
@@ -939,6 +951,11 @@ pub fn title_settings(base: usize) {
     let _ = TITLE_FIELDS.set(fields);
     if group_matches(base, &group) && place_group(base, &group) {
         winmac_hle::settings::hook_manager(m.current_at, m.pending_flag_at);
+        winmac_hle::settings::hook_hdr_sliders(base + m.hdr_listener, base + m.hdr_paper_white);
+        let hdr = [("the screen's HDR", &m.hdr_supported, hdr_supported as *const () as usize, &HDR_SUPPORTED)];
+        if group_matches(base, &hdr) && place_group(base, &hdr) {
+            winmac_gpu::hdr::title_switches();
+        }
         tracing::debug!("hook: title frame settings manager detoured (motion blur)");
         if !names.is_empty() {
             println!("title settings {} set in the title's own settings", names.join(", "));
