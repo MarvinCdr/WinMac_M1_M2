@@ -70,7 +70,7 @@
 > bash "Build Launcher.command"
 > ```
 >
-> - v0.1.20 changed Wine's patches, so this time the scripts build part of Wine again (it takes a while; you do not have to do anything).
+> - v0.1.20 and the controls fix of 27 Dec changed Wine's patches, so the scripts build part of Wine again (it takes a while; you do not have to do anything).
 > - The first start after an update translates every shader again, once.
 > - When WinMac.app offers **Update & Restart**, choose **Later**: that is upstream's update. This fork is updated with `git pull`, after we have merged the new version.
 > - To go back to the previous version: `git checkout m2pro-v0.1.19` and run the same scripts.
@@ -85,9 +85,10 @@
 >
 > New in this fork since v0.1.19:
 >
+> - **Controls that lag or stay held at 100 % CPU** (27 Dec 2026, `WINMAC_INPUT_PRIORITY=1`, *Controls first* on the page *All switches*, off by default). Every key and controller report passes through one thread of Wine that ran behind the game's own 13 job threads: with every core busy it waited its turn while the frame rate held. With the switch it answers first. In our offline test on an M2 Pro with all cores busy, its longest answer went from 26-202 ms to 0.25 ms at most, and the busy threads got through about the same work. **Not measured in play yet:** tell us if it helps you. Wine is built again for it: run the setup scripts of [Update](#update-this-fork).
 > - **Choice of frame generator:** WinMac (MetalFX), ZverDVD's or MetalDuck's, each with its own options. Generated frames do not count as real fps.
 > - **Rays tab:** the indoor light fix and every ray-tracing switch in one place, with a note on what we tried and do not recommend.
-> - **Merged world** (`WINMAC_METAL_RT_WORLD=1`, experimental): traces the largest standing objects as one structure. In our offline tests on real scenes tracing took 33-57% less time with 5% of the objects left out of it, and there was next to no gain with 20% left out. **Not played yet.**
+> - **Merged world** (`WINMAC_METAL_RT_WORLD=1`, experimental): traces the largest standing objects as one structure. **Leave it off:** it was faster in our offline tests, but in play on an M2 Pro we measured no gain.
 > - **Advanced graphics** now reach the game's settings in memory; before, some of them had no effect.
 >
 > ### What this fork adds

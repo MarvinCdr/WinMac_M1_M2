@@ -1,0 +1,41 @@
+wineserver: answer ahead of the game's threads (WINMAC_INPUT_PRIORITY=1).
+
+Every key, mouse move and controller report passes through Wine's server, one
+thread that nothing raises. The title's 13 job threads run above it, so with
+every core busy a question to the server waits for one of them to give its core
+up. Measured on an M2 Pro beside 21 busy threads ranked as the title's: a
+question that takes 0.04 ms on an idle Mac took up to 206 ms. Off unless the
+variable is 1 where the server starts.
+
+Like Wine, this patch is under the LGPL 2.1 or later. Applied by
+tools/macos/build-crossover-wine.sh and tools/macos/build-wine-arm64.sh.
+
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -218,10 +218,26 @@
+ 
+ #elif defined(__APPLE__)
+ static unsigned int mach_ticks_per_second;
++
++/* WINMAC_INPUT_PRIORITY=1: the server answers ahead of the threads that ask, as time-critical ones run */
++static void raise_server_thread(void)
++{
++    const char *env = getenv( "WINMAC_INPUT_PRIORITY" );
++    struct thread_extended_policy extended = { .timeshare = 0 };
++    struct thread_precedence_policy precedence = { .importance = 32 };
++    mach_port_t self;
++
++    if (!env || strcmp( env, "1" )) return;
++    self = mach_thread_self();
++    thread_policy_set( self, THREAD_EXTENDED_POLICY, (thread_policy_t)&extended, THREAD_EXTENDED_POLICY_COUNT );
++    thread_policy_set( self, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&precedence, THREAD_PRECEDENCE_POLICY_COUNT );
++    mach_port_deallocate( mach_task_self(), self );
++}
+ 
+ void init_threading(void)
+ {
+     struct mach_timebase_info tb_info;
++    raise_server_thread();
+     if (mach_timebase_info( &tb_info ) == KERN_SUCCESS)
+     {
+         mach_ticks_per_second = (tb_info.denom * 1000000000U) / tb_info.numer;

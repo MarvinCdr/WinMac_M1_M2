@@ -2430,9 +2430,17 @@ fn send_xinput_rumble(
 mod host {
     use std::sync::OnceLock;
 
-    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LocalFree, POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcessId, GetCurrentThread, GetThreadDescription, HIGH_PRIORITY_CLASS, OpenProcess, OpenThread,
+        PROCESS_SET_INFORMATION, SetPriorityClass, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+        THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_INFORMATION,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
     };
@@ -2479,13 +2487,110 @@ mod host {
     }
 
     fn poll_xinput_hw(slot: usize) -> Option<(PadState, u32)> {
+        static HERE: [AtomicBool; PADS] = [const { AtomicBool::new(false) }; PADS];
         let mut state = XINPUT_STATE::default();
         // SAFETY: room for the state.
-        if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
-            None
-        } else {
-            Some((convert(&state.Gamepad), state.dwPacketNumber))
+        let here = unsafe { XInputGetState(slot as u32, &mut state) } == 0;
+        if HERE[slot].swap(here, Ordering::Relaxed) != here && here && input_priority_on() {
+            let (threads, processes) = lift_pad_path();
+            tracing::info!(slot, threads, processes, "WINMAC_INPUT_PRIORITY=1: a controller's path runs ahead of the job threads");
         }
+        here.then(|| (convert(&state.Gamepad), state.dwPacketNumber))
+    }
+
+    /// `WINMAC_INPUT_PRIORITY=1` (off by default): what a controller's report passes through runs ahead of the title's
+    /// 13 job threads (`HIGHEST`): Wine's device process, its XInput thread in ours, and our poller. With every core
+    /// busy each of them otherwise waits its turn, up to 0.1 s, while the frame rate holds. All three mostly sleep.
+    fn input_priority_on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("WINMAC_INPUT_PRIORITY").is_some_and(|v| v == "1"))
+    }
+
+    fn lift_this_thread() {
+        // SAFETY: only the calling thread's priority.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    }
+
+    /// Wine's XInput thread and device processes, lifted: how many of each. Asked again for each controller that
+    /// arrives, as the thread starts with the first question and the process may start after us.
+    pub(super) fn lift_pad_path() -> (usize, usize) {
+        let (mut threads, mut processes) = (0, 0);
+        // SAFETY: a snapshot of ours, read with sized records and closed; each handle opened here is closed here.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD | TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return (0, 0);
+            }
+            let mut t = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+            let mut more = Thread32First(snapshot, &mut t);
+            while more != 0 {
+                if t.th32OwnerProcessID == GetCurrentProcessId() {
+                    let thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_INFORMATION, 0, t.th32ThreadID);
+                    if !thread.is_null() {
+                        let mut name = std::ptr::null_mut();
+                        if GetThreadDescription(thread, &mut name) >= 0 && !name.is_null() {
+                            if wide_is(name, "wine_xinput_hid_update") {
+                                threads += usize::from(SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) != 0);
+                            }
+                            LocalFree(name.cast());
+                        }
+                        CloseHandle(thread);
+                    }
+                }
+                more = Thread32Next(snapshot, &mut t);
+            }
+            let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(snapshot, &mut p);
+            while more != 0 {
+                if wide_is(p.szExeFile.as_ptr(), "winedevice.exe") {
+                    let process = OpenProcess(PROCESS_SET_INFORMATION, 0, p.th32ProcessID);
+                    if !process.is_null() {
+                        processes += usize::from(SetPriorityClass(process, HIGH_PRIORITY_CLASS) != 0);
+                        CloseHandle(process);
+                    }
+                }
+                more = Process32NextW(snapshot, &mut p);
+            }
+            CloseHandle(snapshot);
+        }
+        (threads, processes)
+    }
+
+    /// Whether the zero-ended `wide` spells `text` (ASCII).
+    ///
+    /// # Safety
+    /// `wide` points to a zero-ended string.
+    unsafe fn wide_is(wide: *const u16, text: &str) -> bool {
+        // SAFETY: read up to its zero, by the caller's word: a unit that differs ends the walk.
+        text.bytes().map(u16::from).chain([0]).enumerate().all(|(i, c)| unsafe { *wide.add(i) } == c)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn wines_xinput_thread_is_lifted_and_no_other() {
+        use windows_sys::Win32::System::Threading::{GetThreadPriority, SetThreadDescription};
+        let named = |name: &str| {
+            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let (tell, told) = std::sync::mpsc::channel::<()>();
+            let (ready, is_ready) = std::sync::mpsc::channel::<()>();
+            let thread = std::thread::spawn(move || {
+                // SAFETY: the calling thread's name, zero-ended, and its priority.
+                unsafe { SetThreadDescription(GetCurrentThread(), name.as_ptr()) };
+                ready.send(()).unwrap();
+                told.recv().unwrap();
+                // SAFETY: as above.
+                unsafe { GetThreadPriority(GetCurrentThread()) }
+            });
+            is_ready.recv().unwrap();
+            (tell, thread)
+        };
+        let (xinput, other) = (named("wine_xinput_hid_update"), named("wine_xinput_hid_updates"));
+        assert_eq!(lift_pad_path().0, 1);
+        let priority = |(tell, thread): (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<i32>)| {
+            tell.send(()).unwrap();
+            thread.join().unwrap()
+        };
+        assert_eq!((priority(xinput), priority(other)), (THREAD_PRIORITY_TIME_CRITICAL, 0));
     }
 
     fn send_rumble_hw(slot: usize, low: u16, high: u16) {
@@ -2511,7 +2616,14 @@ mod host {
                 tracing::info!("WINMAC_XINPUT_REST=1: the XInput poller rests while there is no controller to read");
             }
             Self::start_resting(
-                |f| std::thread::Builder::new().name("xinput poller".into()).spawn(f),
+                |f| {
+                    std::thread::Builder::new().name("xinput poller".into()).spawn(move || {
+                        if input_priority_on() {
+                            lift_this_thread();
+                        }
+                        f();
+                    })
+                },
                 |f| std::thread::Builder::new().name("xinput rumble".into()).spawn(f),
                 POLL_INTERVAL,
                 rest,
