@@ -28,6 +28,7 @@ mod atomics;
 mod buffer;
 mod bvh;
 mod code_table;
+mod cube;
 mod cube_array;
 pub use cube_array::reads_cube_array;
 mod pages;
@@ -44,6 +45,7 @@ mod known;
 pub(crate) mod lds_order;
 pub(crate) mod lds_rounds;
 pub(crate) mod lds_waits;
+mod loops;
 mod mac;
 pub(crate) mod mesh;
 mod quad_swap;
@@ -586,6 +588,10 @@ struct Lower<'a> {
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// Compute: by block, the headers of the loops its branch can leave, and whether by `taken`, for loops with an
+    /// unconditional back edge. Past [`LOOP_LIMIT`] they are left there: a lane that ended would leave the rest of
+    /// its group at the next group barrier for good.
+    loop_exits: HashMap<usize, Vec<(usize, bool)>>,
     /// The 16/64-bit round mode (MODE bits 3:2) each block starts with, and
     /// the one in force at the instruction being lowered (see [`round16`]).
     round16: Vec<Option<u8>>,
@@ -1191,6 +1197,7 @@ impl<'a> Lower<'a> {
             memory_null: None,
             pages: Default::default(),
             counters: HashMap::new(),
+            loop_exits: HashMap::new(),
             abort: None,
             round16: round16(p),
             mode16: Some(0),
@@ -1866,6 +1873,9 @@ impl<'a> Lower<'a> {
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
             }
+        }
+        if self.x.native.stage == HwStage::Cs {
+            self.find_loop_exits(&order);
         }
         self.cur = self.s.entry;
         self.level = self.s.entry;
@@ -3304,13 +3314,15 @@ impl<'a> Lower<'a> {
     fn f16_toward_zero(&mut self, f: V) -> V {
         let c = self.cur;
         if self.x.mac.dxil_fast_math {
-            if self.native16() {
+            let h = if self.native16() {
                 self.s.flags |= flags::NATIVE16;
                 let ht = self.s.m.half();
                 let h = self.s.m.cast(c, Cast::FpTrunc, f, ht);
-                return self.bits_of(h);
-            }
-            return self.f32_to_f16(c, f);
+                self.bits_of(h)
+            } else {
+                self.f32_to_f16(c, f)
+            };
+            return self.finite_half(f, h);
         }
         let h = self.f32_to_f16(c, f);
         let back = self.f16_to_f32(c, h);
@@ -3385,7 +3397,9 @@ impl<'a> Lower<'a> {
     /// compare (whose result would depend on the host's denormal mode).
     fn legacy_mul(&mut self, a: V, b: V) -> V {
         if self.x.mac.fast_legacy_mul {
-            return self.s.m.bin(self.cur, Bin::Mul, a, b);
+            let m = self.s.m.bin(self.cur, Bin::Mul, a, b);
+            let zero = self.s.m.f32(0);
+            return self.legacy_zero(a, b, zero, m);
         }
         if let Some(r) = self.legacy_mul_known(a, b) {
             return r;
@@ -6464,6 +6478,14 @@ impl<'a> Lower<'a> {
         if sampler || !(10..=12).contains(&(props.0 & 0xFF)) || !self.is_heap_direct(src) {
             return index;
         }
+        // A raw or structured read takes the slot's address and nothing else of it. The Metal twin of the heap has
+        // address 0, the null view's, in the slots of textures and in null and unwritten ones: with no bounds checks
+        // the two read the same. A ray-tracing structure's slot has its header's address: such a read gives the
+        // header's words in place of zeros. A write there would break the structure, so unordered views keep the
+        // question, as do typed accesses (they take the slot's texture, so need the null view's texture buffer).
+        if props.0 & 0xFF != 10 && props.0 & 0x1000 == 0 && self.s.clean & super::bitcode::opt::SLOT_NULLS != 0 {
+            return index;
+        }
         let c = self.cur;
         let last = self.s.m.i32(super::HEAP_VIEWS - 1);
         let over = self.s.m.cmp(c, pred::IUGT, index, last);
@@ -7225,7 +7247,8 @@ impl<'a> Lower<'a> {
                     }
                     _ => {
                         if self.x.mac.fast_legacy_mul {
-                            self.fmad(a, bb, acc)
+                            let r = self.fmad(a, bb, acc);
+                            self.legacy_zero(a, bb, acc, r)
                         } else {
                             let m = self.legacy_mul(a, bb);
                             self.note_mul_bounds(m, a, bb);
@@ -7317,9 +7340,10 @@ impl<'a> Lower<'a> {
                 let a = f(self, 0)?;
                 let bb = if self.same_sources(inst) { a } else { f(self, 1)? };
                 let cc = f(self, 2)?;
-                let r = if (name == "v_mad_legacy_f32" && self.x.mac.fast_legacy_mul)
-                    || (name != "v_mad_legacy_f32" && self.x.mac.dxil_fast_math)
-                {
+                let r = if name == "v_mad_legacy_f32" && self.x.mac.fast_legacy_mul {
+                    let r = self.fmad(a, bb, cc);
+                    self.legacy_zero(a, bb, cc, r)
+                } else if name != "v_mad_legacy_f32" && self.x.mac.dxil_fast_math {
                     self.fmad(a, bb, cc)
                 } else {
                     let m = if name == "v_mad_legacy_f32" {
@@ -10266,7 +10290,12 @@ impl<'a> Lower<'a> {
                 if *unorm || op == 81 {
                     return Err("a cube sample with texel coordinates or a level query");
                 }
-                let dir = self.cube_direction(cs[0], cs[1], cs[2]);
+                let at = |k: usize| inst.read(Reg::V(*regs.get(first + grads + k)?));
+                let direct = if *a16 { None } else { self.cube_source(site, [at(0), at(1), at(2)]) };
+                let dir = match direct {
+                    Some(id) => [self.fsrc(id, 0)?, self.fsrc(id, 1)?, self.fsrc(id, 2)?],
+                    None => self.cube_direction(cs[0], cs[1], cs[2]),
+                };
                 cs[..3].copy_from_slice(&dir);
             }
             if *unorm {
@@ -11327,7 +11356,9 @@ impl<'a> Lower<'a> {
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
-                let ok = self.count_iteration(t, pred::IULT);
+                // Compute leaves at its exits from the limit on ([`Lower::loop_exits`]); this ends what has none in reach.
+                let times = if self.x.native.stage == HwStage::Cs { 2 } else { 1 };
+                let ok = self.count_iteration(t, pred::IULT, times);
                 let abort = self.abort_block();
                 Term::CondBr(ok, self.block[t].expect("reachable"), abort)
             }
@@ -11340,6 +11371,7 @@ impl<'a> Lower<'a> {
                 taken,
                 not_taken,
             } => {
+                let first = taken;
                 // A negated condition branches the other way round.
                 let (cond, taken, not_taken) =
                     if let Some(&gb) = self.lockstep.and_then(|l| l.branches.get(&b)) {
@@ -11368,11 +11400,22 @@ impl<'a> Lower<'a> {
                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
                 // (No `xor` of a compare: a loop exit testing one hung the
                 // AMD driver.)
+                let same = taken == first;
+                let mut cond = cond;
+                for (header, by_taken) in self.loop_exits.get(&b).cloned().unwrap_or_default() {
+                    // The branch may have been turned round above.
+                    let outside = if by_taken == same { taken } else { not_taken };
+                    let count = self.counters[&header].0;
+                    let limit = self.s.m.i32(super::loop_limit());
+                    let (p, join) = if outside == taken { (pred::IUGE, Bin::Or) } else { (pred::IULT, Bin::And) };
+                    let past = self.s.m.cmp(self.cur, p, count, limit);
+                    cond = self.s.m.bin(self.cur, join, cond, past);
+                }
                 let cond = if back(self, taken) {
-                    let ok = self.count_iteration(taken, pred::IULT);
+                    let ok = self.count_iteration(taken, pred::IULT, 1);
                     self.s.m.bin(self.cur, Bin::And, cond, ok)
                 } else if back(self, not_taken) {
-                    let stop = self.count_iteration(not_taken, pred::IUGE);
+                    let stop = self.count_iteration(not_taken, pred::IUGE, 1);
                     self.s.m.bin(self.cur, Bin::Or, cond, stop)
                 } else {
                     cond
@@ -11421,12 +11464,12 @@ impl<'a> Lower<'a> {
     /// A back edge to header `to` (a back edge keeps its block, no
     /// critical-edge block): the count goes up; the result compares it with
     /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop).
-    fn count_iteration(&mut self, to: usize, p: u8) -> V {
+    fn count_iteration(&mut self, to: usize, p: u8, times: u32) -> V {
         let c = self.cur;
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
-        let limit = self.s.m.i32(super::loop_limit());
+        let limit = self.s.m.i32(super::loop_limit().saturating_mul(times));
         self.counters
             .get_mut(&to)
             .expect("header")

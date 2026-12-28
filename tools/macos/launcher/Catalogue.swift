@@ -137,19 +137,21 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     private static let pictureKeys = ["WINMAC_OUTPUT", "WINMAC_UPSCALER_MODE", "WINMAC_FRAME_RATE", "WINMAC_FIDELITYFX_METALFX", "RAYS", "WINMAC_COMPUTE_PACK",
-                                  "WINMAC_BVH_BRANCH", "RAYS_PLUS", "WINMAC_METALFX_FG", "WINMAC_METALFX_FG_CLEAN", "WINMAC_METALFX_FG_EVEN", "WINMAC_METALFX_FG_ZVD_EDGE", "WINMAC_METALFX_FG_ZVD_RIM", "WINMAC_METALFX_FG_DUCK_GUARD", "WINMAC_METALFX_FG_DUCK_FLOW", "WINMAC_CONSOLE",
+                                  "WINMAC_BVH_BRANCH", "RAYS_PLUS", "WINMAC_METALFX_FG", "WINMAC_METALFX_FG_CLEAN", "WINMAC_METALFX_FG_EVEN", "WINMAC_METALFX_FG_ZVD_EDGE", "WINMAC_METALFX_FG_ZVD_RIM", "WINMAC_METALFX_FG_DUCK_MULT", "WINMAC_METALFX_FG_DUCK_TEXT", "WINMAC_METALFX_FG_DUCK_GUARD", "WINMAC_METALFX_FG_DUCK_FLOW", "WINMAC_CONSOLE",
                                   "WINMAC_HDR", "WINMAC_HDR_SCENE_WHITE", "WINMAC_HDR_SHADOWS", "WINMAC_METAL_ASPECT_16_9", "WINMAC_METAL_PRESENT_FILTER", "WINMAC_METAL_RETINA"]
     private static let gameKeys = ["WINMAC_SETTINGS_MENU", "WINMAC_METAL_FPS_OVERLAY", "WINMAC_METAL_HUD_SCALE"]
     private static let speedKeys = ["WINMAC_WINE_RUNTIME", "WINMAC_SET", "WINMAC_PREWARM"]
     private static let rayShadows = "WINMAC_GXML_rtDynamicShadows"
     // m2pro: the Rays tab in groups; a group's heading shows above its first option.
     private static let rayGroups: [(String, [String])] = [
-        ("Indoor sky fix (M1/M2)", ["WINMAC_MTL4_RT_M3", "WINMAC_MTL4_RT_M3_LEAN"]),
-        ("Ray structures", ["WINMAC_METAL_RT_WORLD", "WINMAC_METAL_RT_FAST_BUILD", "WINMAC_METAL_RT_KEEP_MB"]),
+        ("Indoor sky fix (M1/M2)", ["WINMAC_MTL4_RT_M3", "WINMAC_MTL4_RT_M3_LEAN", "WINMAC_MTL4_RT_M3_SPLIT", "WINMAC_METAL_RT_FAST_BUILD"]),
+        ("Ray structures", ["WINMAC_METAL_RT_WORLD", "WINMAC_METAL_RT_KEEP_MB"]),
         ("The game's ray quality", ["WINMAC_LIGHTING_QUALITY", "WINMAC_TITLE_GI", rayShadows]),
-        ("Diagnostics and older fixes", ["WINMAC_TITLE_DUMP", "WINMAC_MTL4_RT_SYNC", "WINMAC_MTL4_RT_SIZE_DIRECT", "WINMAC_METAL_RT_ASK_PERCENT", "WINMAC_ARM64_MSC"]),
+        ("Diagnostics and older fixes", ["WINMAC_MTL4_CLAMP_BARRIER", "WINMAC_TITLE_DUMP", "WINMAC_MTL4_RT_SYNC", "WINMAC_MTL4_RT_SIZE_DIRECT", "WINMAC_METAL_RT_ASK_PERCENT", "WINMAC_ARM64_MSC"]),
         ("Tried here, not recommended on M2", ["WINMAC_METAL_RT_GOOD_BUILD", "WINMAC_METAL_RT_FAST_TRACE", "WINMAC_METAL_RT_TOP_REFIT", "WINMAC_METAL_RT_SKIP_STATIC_TLAS"]),
     ]
+    /// The indoor sky fix has a card of its own above the others (`RayFixCard`).
+    static let rayFix = Set(rayGroups[0].1)
     private static let rayKeys = rayGroups.flatMap { $0.1 }
     static let headings = Dictionary(uniqueKeysWithValues: rayGroups.map { ($0.1[0], $0.0) })
 
@@ -181,6 +183,30 @@ extension Settings {
 
     /// The player's own value of a switch, nil at its default.
     func chosen(_ key: String) -> String? { Self.optionKeys.contains(key) ? values[key] : extra[key] }
+
+    /// How much ray tracing an M1 or M2 does, as one choice. nil: another lighting mode is chosen.
+    enum RayMode: String, CaseIterable { case off = "No rays", light = "Light rays", enhanced = "Enhanced", full = "Complete rays" }
+    var rayMode: RayMode? {
+        switch values["RAYS"] {
+        case "0": .off
+        case "1": rayQuality != nil ? .enhanced : ["1", "2"].contains(values["WINMAC_MTL4_RT_M3"]) ? .full : .light
+        default: nil
+        }
+    }
+    /// How much of the scene rays get under Enhanced, 5 to 100 (rays.sh says what each number leaves out).
+    var rayQuality: Int? { extra["WINMAC_RAYS_QUALITY"].flatMap { Int($0) } }
+    static let rayLevels: [(quality: Int, name: String)] = [(25, "Low"), (50, "Medium"), (75, "High"), (100, "Best")]
+    mutating func choose(rayQuality q: Int) { choose("WINMAC_RAYS_QUALITY", String(min(max(q, 5), 100))) }
+
+    /// Complete and Enhanced turn on the indoor sky fix with all that makes it cheaper at the same picture. The others leave those as they are.
+    mutating func choose(rays mode: RayMode) {
+        choose("RAYS", mode == .off ? "0" : "1")
+        choose("WINMAC_RAYS_QUALITY", mode == .enhanced ? String(rayQuality ?? 75) : nil)
+        if mode == .light { choose("WINMAC_MTL4_RT_M3", nil) }
+        guard mode == .full || mode == .enhanced else { return }
+        choose("WINMAC_MTL4_RT_M3", "2")
+        for key in ["WINMAC_MTL4_RT_M3_LEAN", "WINMAC_MTL4_RT_M3_SPLIT", "WINMAC_METAL_RT_FAST_BUILD"] { choose(key, "1") }
+    }
 
     mutating func choose(_ key: String, _ value: String?) {
         guard Self.optionKeys.contains(key) else { extra[key] = value; return }

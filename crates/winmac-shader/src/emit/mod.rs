@@ -319,6 +319,8 @@ mod lower;
 #[cfg(test)]
 mod clean_tests;
 #[cfg(test)]
+mod cube_direct_tests;
+#[cfg(test)]
 mod first_active_tests;
 #[cfg(test)]
 mod mac_tests;
@@ -1216,7 +1218,7 @@ pub struct Options {
     /// operands. (The NaN half of `VICTORY_MED3_NAN` is in `fast_minmax` already.) The shader cache keys on it.
     pub minmax_zero_sign: bool,
     /// Lower `v_mul_legacy_f32`, `v_mad_legacy_f32`, and `v_mac_legacy_f32`
-    /// directly to plain `fmul`/`FMad` without the D3D9 zero-exponent guard
+    /// to plain `fmul`/`FMad`, the zero-exponent guard only by a reciprocal, inverse root or logarithm
     /// (`WINMAC_FAST_LEGACY_MUL=1`). Off by default; the shader cache keys on it. Mac.
     pub fast_legacy_mul: bool,
     /// Emit LLVM 3.7 fast-math flags (`UnsafeAlgebra | NoSignedZeros | AllowReciprocal`)
@@ -1275,6 +1277,18 @@ pub mod clean {
     /// Within a block, a read of a place read before gives that read's
     /// value while nothing is stored between.
     pub const LOADS: u32 = super::bitcode::opt::LOADS;
+    /// Each lane walks the lights its own mask holds.
+    pub const OWN_LIGHTS: u32 = super::bitcode::opt::OWN_LIGHTS;
+    /// With it: also where the title does not test the lane's own bit.
+    pub const OWN_LIGHTS_ALL: u32 = super::bitcode::opt::OWN_LIGHTS_ALL;
+    /// Integers whose bits nothing reads go, and checks the ranges of values settle.
+    pub const BITS: u32 = super::bitcode::opt::BITS;
+    /// A cube lookup is given its direction instead of the console's face coordinates turned back into one.
+    pub const CUBE_DIRECT: u32 = super::bitcode::opt::CUBE_DIRECT;
+    /// Typed buffers are read and written through their float view alone.
+    pub const TYPED_ONE: u32 = super::bitcode::opt::TYPED_ONE;
+    /// A read-only buffer's slot is not asked whether it holds a buffer view.
+    pub const SLOT_NULLS: u32 = super::bitcode::opt::SLOT_NULLS;
     /// Work whose result only some lanes need runs behind their own branch. Not in [`ALL`]: a few programs get it by name
     /// (`WINMAC_LANE_BRANCHES=1`).
     pub const LANES: u32 = super::bitcode::opt::LANES;

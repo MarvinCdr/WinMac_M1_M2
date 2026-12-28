@@ -36,9 +36,10 @@ int main(int argc, char **argv) {
             BOOL want_fg = (mask & 4) != 0;
             struct { uint64_t waited_ns; } args = {0}, *a = &args;
             uint64_t asked = 10, before_fg = 0;
+            id<MTLTexture> line_real = nil; // fg-line.h takes none
 OBJC
-    sed -n '/id<CAMetalDrawable> drawable_interp = want_fg/,/^        if (!drawable) {$/ {
-        /^        if (!drawable) {$/!p
+    sed -n '/id<CAMetalDrawable> drawable_interp = want_fg/,/^        if (!drawable && !line_real) {$/ {
+        /^        if (!drawable && !line_real) {$/!p
     }' tools/macos/metal-bridge.sh
     cat <<'OBJC'
             BOOL rescue = enabled && want_fg && layer.first && !layer.second;

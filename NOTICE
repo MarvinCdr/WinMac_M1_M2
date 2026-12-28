@@ -57,6 +57,13 @@ crates/winmac-shader/src/emit/full_reflections.rs) are adapted from work there
 by aqu1nex, Nerr, zeldapkmn, MarkPorohnja, PoolBoyVI and freyandere.
 The list of settings of the PS5 Pro look (crates/winmac-hle/src/pro_look.rs)
 is adapted from skuzadev's.
+Contains parts of HybridMac by bobaknabe,
+https://github.com/TheHandsomeShr3k/HybridMac
+(adapted, December 2026, under GPL-3.0-or-later; see LICENSE). Additional
+terms for those parts (section 7): keep the author line above, in this
+NOTICE; do not misrepresent where the parts come from, and a changed version
+says that it was changed; the names above may not be used to advertise this
+program or to suggest that it comes from them.
 
 Included third-party material
 -----------------------------
@@ -79,6 +86,20 @@ Fetched at setup, not included
   native ARM64 setup. The loader is Wine's (LGPL-2.1-or-later); that project's
   own material is AGPL-3.0. It is used as published, signature included, and
   is not part of this repository or of WinMac's releases.
+
+Adapted code
+------------
+- crates/winmac-loader/src/kept_pipelines.rs,
+  crates/winmac-loader/src/kept_pipelines/tests.rs
+  adapted from Vodka Continued (GPL-3.0-or-later) by ClemEsBot1,
+  which credits Clancy (ka1qux) for it. Written anew for WinMac in December 2026.
+- crates/winmac-loader/src/title_loops.rs,
+  crates/winmac-loader/src/title_loops/tests.rs
+  which credits Clancy (ka1qux) for them. Written anew for WinMac in December 2026.
+- crates/winmac-loader/src/queue_turn.rs
+- apps/winmac/src/fence_sleep.rs,
+  crates/winmac-gpu/src/fence_sleep.rs
+  which credits LarpCity for it. Written anew for WinMac in December 2026.
 
 No game files
 -------------
@@ -116,3 +137,8 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+Silvex
+------
+https://github.com/zidhuship/silvex (GPL-3.0-or-later), Copyright (C) 2026 Sidharth S and the WinMac contributors:
+apps/winmac/src/mixer_direct.rs (WINMAC_MIXER_DIRECT), from the source of its engine 1.3-20.

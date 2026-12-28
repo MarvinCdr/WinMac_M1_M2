@@ -59,6 +59,12 @@ pub const NO_COPY: u32 = 0xffff_ffff;
 /// three rows of its transform.
 pub const SLOT_WORLD: u8 = 240;
 pub const WORLD_ENTRY: u32 = 64;
+/// The third dword of an entry: the geometry's index, and of a merged world's hit what the host tells of a plain one: the
+/// geometry is opaque with its instance's overrides, its instance has no culling, and its triangles face the other way.
+pub const WORLD_GEOMETRY: u32 = (1 << 29) - 1;
+pub const WORLD_OPAQUE: u32 = 1 << 29;
+pub const WORLD_UNCULLED: u32 = 1 << 30;
+pub const WORLD_TURNED: u32 = 1 << 31;
 
 /// Where the host ray-tracing structure a query traces is bound.
 #[derive(Clone, Copy)]
@@ -267,8 +273,9 @@ pub(super) fn form(input: &EmitInput<'_>, options: Options) -> Option<HostShader
     form_with(input, options, false)
 }
 
-/// [`form`]; `world`: with the queries that can tracing the merged world ([`SLOT_WORLD`]): every triangle a candidate, a mask
-/// known here, and no culling, which the host would do by the merged object's flags.
+/// [`form`]; `world`: with the queries that can tracing the merged world ([`SLOT_WORLD`]), every triangle a candidate there: the
+/// mask, the culling of back faces and what is opaque are the stepping instruction's, by the table. (Shadow rays, whose every
+/// triangle is opaque, are left out: their masks are of few objects, and stepping over all others costs far more than it gains.)
 fn form_with(input: &EmitInput<'_>, options: Options, world: bool) -> Option<HostShader> {
     let native = input.native;
     if !options.ray_queries || native.stage != HwStage::Cs {
@@ -324,9 +331,9 @@ fn form_with(input: &EmitInput<'_>, options: Options, world: bool) -> Option<Hos
         let structure = match rp.root {
             RootType::Table if address.dynamic.is_none() && address.offset % 4 == 0 => {
                 let world = world
-                    && query.opaque == crate::ir::sites::Opaque::ForceNon
-                    && query.cull == crate::ir::sites::Cull::None
-                    && query.candidates.as_ref().is_some_and(|c| matches!(c.mask, crate::ir::sites::Mask::Fixed(_)));
+                    && matches!(query.opaque, crate::ir::sites::Opaque::ForceNon | crate::ir::sites::Opaque::Found)
+                    && query.cull != crate::ir::sites::Cull::Front
+                    && query.candidates.as_ref().is_some_and(|c| !c.state_kept);
                 let view = (rp.slot, address.offset / 4, world);
                 let k = match views.iter().position(|v| *v == view) {
                     Some(k) => k,

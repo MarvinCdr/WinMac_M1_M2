@@ -113,6 +113,8 @@ pub mod device;
 #[cfg(windows)]
 mod draw;
 pub mod dxgi;
+// mac: `WINMAC_MAP_FOLD=1`, maps that do not hash with SipHash.
+mod map_fold;
 // mac: `WINMAC_MASK_COUNT=1`, log only.
 mod mask_count;
 // mac: `WINMAC_RENDER_SIZE_LOG=1`, log only; plain std, so its tests run
@@ -130,6 +132,8 @@ pub mod title_defaults;
 #[cfg(windows)]
 pub mod external;
 pub mod fence;
+// The sleep of a thread that waits for a fence's value in memory (`WINMAC_FENCE_SLEEP`).
+pub mod fence_sleep;
 // mac: plain std, so its tests run everywhere.
 #[cfg(windows)]
 mod heap_worker;
@@ -155,6 +159,8 @@ mod host;
 #[cfg(windows)]
 mod indirect;
 pub mod dualsense;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod lead;
 pub mod list;
 #[cfg(all(windows, test))]
 mod list_bench;

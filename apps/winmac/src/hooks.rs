@@ -310,9 +310,12 @@ fn render_percent(mode: &str) -> Option<i32> {
     }
 }
 
-// Round each dimension to the title's 16-pixel grid.
+// Round each dimension to the title's 16-pixel grid, never under a third of the output: MetalFX temporal makes a picture
+// 3 times larger at most, and past that the frames went through the spatial scaler with the title's jitter still in them
+// (33% at 2048x1152 drew 672x368: dotted edges, a shaking picture).
 fn scaled_side(output: i32, percent: i32) -> i32 {
-    (((i64::from(output) * i64::from(percent) + 800) / 1600) * 16) as i32
+    let near = (((i64::from(output) * i64::from(percent) + 800) / 1600) * 16) as i32;
+    near.max((output + 47) / 48 * 16)
 }
 
 // The height: on the same grid, but never a multiple of 64. The Series X profile's two sizes with such a height went wrong
@@ -323,7 +326,7 @@ fn scaled_height(output: i32, percent: i32) -> i32 {
         return near;
     }
     let asked = i64::from(output) * i64::from(percent);
-    if asked >= i64::from(near) * 100 { near + 16 } else { near - 16 }
+    if asked >= i64::from(near) * 100 || (near - 16) * 3 < output { near + 16 } else { near - 16 }
 }
 
 extern "system" fn scaled_size(context: usize, width: *mut i32, height: *mut i32, x: i32, y: i32) -> i32 {
@@ -1183,16 +1186,21 @@ fn balanced_render_dimensions() {
 #[test]
 fn render_percent_is_bounded_and_grid_aligned() {
     assert_eq!(render_percent("balanced"), Some(58));
-    for invalid in ["quality", "32%", "67%", "65", "0.65", ""] {
+    for invalid in ["quality", "32%", "71%", "65", "0.65", ""] {
         assert_eq!(render_percent(invalid), None);
     }
-    for (mode, expected) in [("33%", (640, 352)), ("40%", (768, 432)), ("50%", (960, 544)), ("52%", (992, 560)), ("54%", (1040, 576)), ("58%", (1120, 624)), ("62%", (1184, 672)), ("65%", (1248, 704)), ("66%", (1264, 720)), ("70%", (1344, 752))] {
+    for (mode, expected) in [("33%", (640, 368)), ("40%", (768, 432)), ("50%", (960, 544)), ("52%", (992, 560)), ("54%", (1040, 576)), ("58%", (1120, 624)), ("62%", (1184, 672)), ("65%", (1248, 704)), ("66%", (1264, 720)), ("70%", (1344, 752))] {
         let p = render_percent(mode).unwrap();
         assert_eq!((scaled_side(1920, p), scaled_side(1080, p)), expected);
     }
     for (mode, expected) in [("44%", (1008, 624)), ("50%", (1152, 720)), ("58%", (1344, 848))] {
         let p = render_percent(mode).unwrap();
         assert_eq!((scaled_side(2304, p), scaled_height(1440, p)), expected);
+    }
+    // The lowest scale stays within what MetalFX temporal takes, at every output of the launcher.
+    for (x, y) in [(1024, 576), (1280, 720), (1280, 800), (1600, 900), (1664, 936), (1728, 1080), (1920, 1080), (2048, 1152), (2304, 1440), (2560, 1440), (3840, 2160)] {
+        let (w, h) = (scaled_side(x, 33), scaled_height(y, 33));
+        assert!(w * 3 >= x && h * 3 >= y && h % 64 != 0 && w % 16 == 0 && h % 16 == 0, "{x}x{y}: {w}x{h}");
     }
     for output in [720, 936, 1080, 1440] {
         assert!((44..=66).all(|p| scaled_height(output, p) % 64 != 0 && (scaled_height(output, p) - scaled_side(output, p)).abs() <= 16));

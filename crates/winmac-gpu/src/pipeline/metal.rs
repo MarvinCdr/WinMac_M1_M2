@@ -577,11 +577,12 @@ impl MetalPipeline {
         };
         let fragment = containers.get(1).map(Vec::as_slice);
         let targets = RenderTargets { colors: want, ..src.targets };
+        let keep = self.stages.iter().any(|(s, _)| keeps_bounds(&s.hash));
         let made_again = match src.glass.as_deref() {
             Some(bytes) => m
-                .render_pipeline(first, Some(bytes), &targets, &src.inputs)
-                .or_else(|_| m.render_pipeline(first, fragment, &targets, &src.inputs)),
-            None => m.render_pipeline(first, fragment, &targets, &src.inputs),
+                .render_pipeline_with(first, Some(bytes), &targets, &src.inputs, keep)
+                .or_else(|_| m.render_pipeline_with(first, fragment, &targets, &src.inputs, keep)),
+            None => m.render_pipeline_with(first, fragment, &targets, &src.inputs, keep),
         };
         let h = match made_again {
             Ok(p) => {
@@ -641,7 +642,7 @@ impl MetalPipeline {
         let l = layout(&[(&translated.host, vis)], vis == Visibility::All, true);
         let container = with_root_signature(&translated.host.dxil, &l.root.for_stage(vis).serialize())
             .map_err(|e| format!("root signature: {e}"))?;
-        m.warm_shader_ir(&container, vis == Visibility::All, vis == Visibility::All && keeps_bounds(&stage_shader.hash))
+        m.warm_shader_ir(&container, vis == Visibility::All, keeps_bounds(&stage_shader.hash))
     }
 
     fn build(
@@ -853,17 +854,18 @@ impl MetalPipeline {
             None
         };
         let geometry_bytes = geometry.clone();
+        let keep = shaders.iter().any(|s| keeps_bounds(&s.hash));
         let result = match glass.as_deref() {
-            Some(bytes) => m.render_pipeline(first, Some(bytes), &targets, &inputs).or_else(|error| {
+            Some(bytes) => m.render_pipeline_with(first, Some(bytes), &targets, &inputs, keep).or_else(|error| {
                 // An early cache-only miss is retried at first use. The caller
                 // discards any fallback built during that probe.
                 if crate::metal::not_cached() {
                     return Err(error);
                 }
                 tracing::warn!(%error, "WINMAC_GLASS_LIMIT: retrying the original pipeline");
-                m.render_pipeline(first, fragment, &targets, &inputs)
+                m.render_pipeline_with(first, fragment, &targets, &inputs, keep)
             }),
-            None => m.render_pipeline(first, fragment, &targets, &inputs),
+            None => m.render_pipeline_with(first, fragment, &targets, &inputs, keep),
         };
         // The same pipeline without the grid's geometry shader: for draws that are no triangle lists, and in its
         // place where Metal refuses it.
@@ -871,7 +873,7 @@ impl MetalPipeline {
         let mut geometry = geometry;
         let mut geometry_bytes = geometry_bytes;
         let result = if grid && geometry.is_some() {
-            match (result, m.render_pipeline(Program::Vertex(&containers[0]), fragment, &targets, &inputs)) {
+            match (result, m.render_pipeline_with(Program::Vertex(&containers[0]), fragment, &targets, &inputs, keep)) {
                 (Ok(p), Ok(plain)) => {
                     grid_plain = Some(plain.handle);
                     tracing::info!(?shaders, cull = raster.cull, "WINMAC_CONSERVATIVE_GRID: draws into every cell its volumes touch");
@@ -1283,23 +1285,42 @@ fn barrier_after_pipes() -> &'static std::collections::HashSet<String> {
 /// the last one: `CS_IrradianceCache_SpatialFilter_Separable`, `CS_IrradianceCache_ShadeCopy`.
 const READ_PAST_THE_END: [&str; 2] = ["24da8a76ee9d2bda", "655606bde02cfb00"];
 
-/// `WINMAC_METAL_BOUNDS_FOR`: the compute programs converted with bounds checks where `WINMAC_METAL_BOUNDS` leaves
-/// them out. `1` is [`READ_PAST_THE_END`], else a comma-separated list of hashes; unset, empty or `0` is none.
+/// `WINMAC_METAL_BOUNDS_FOR=particles`: the particle effects' programs (`ptfx_VS`, `ptfx_PS_alphathreshold_mv_uvdistort`
+/// and its `_nolocallights` and `AlphaPrepass` variants). In one mission, with the checks out, their reads and writes
+/// past a view's end ended the title at one site (an access violation on a float read as a pointer) each time; with
+/// the checks in, the mission went on.
+const PARTICLES_PAST_THE_END: [&str; 13] = [
+    "0260409b066ffdbe", "ed734c953c0eac78", "182cff15bd5d40a8", "d2ea1a5e87561205", "8b2cc3b9953f7d3a",
+    "ced8ea60b4def910", "eb989edff37a39f2", "c5eee1b94c107f61", "cf9264a021fd83a4", "08b139450415cc8f",
+    "85ed05c1914e0874", "5745ea12effca47f", "aad44729dfb5ab59",
+];
+
+/// `WINMAC_METAL_BOUNDS_FOR`: the programs converted with bounds checks where `WINMAC_METAL_BOUNDS` leaves them
+/// out (a render pipeline keeps them in every stage when any of its programs is named). A comma-separated list of
+/// hashes, among which `1` stands for [`READ_PAST_THE_END`] and `particles` for [`PARTICLES_PAST_THE_END`]; unset,
+/// empty or `0` is none.
 fn parse_bounds_for(raw: &str) -> std::collections::HashSet<String> {
-    match raw.trim() {
-        "0" => Default::default(),
-        "1" => READ_PAST_THE_END.map(str::to_owned).into(),
-        list => parse_barrier_after_pipes(list),
+    let mut set = std::collections::HashSet::new();
+    for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty() && *s != "0") {
+        match item {
+            "1" => set.extend(READ_PAST_THE_END.map(str::to_owned)),
+            "particles" => set.extend(PARTICLES_PAST_THE_END.map(str::to_owned)),
+            hash => {
+                set.insert(hash.to_ascii_lowercase());
+            }
+        }
     }
+    set
 }
 
-/// Whether the compute program `hash` keeps its bounds checks ([`parse_bounds_for`]).
+/// Whether the program `hash` keeps its bounds checks ([`parse_bounds_for`]; the environment, else the title
+/// profile's default).
 fn keeps_bounds(hash: &str) -> bool {
     static PROGRAMS: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
     let programs = PROGRAMS.get_or_init(|| {
-        let set = parse_bounds_for(&std::env::var("WINMAC_METAL_BOUNDS_FOR").unwrap_or_default());
+        let set = parse_bounds_for(&crate::title_defaults::switch("WINMAC_METAL_BOUNDS_FOR").unwrap_or_default());
         if !set.is_empty() {
-            tracing::info!(count = set.len(), "WINMAC_METAL_BOUNDS_FOR: bounds checks kept in these compute programs");
+            tracing::info!(count = set.len(), "WINMAC_METAL_BOUNDS_FOR: bounds checks kept in these programs");
         }
         set
     });
@@ -1308,12 +1329,13 @@ fn keeps_bounds(hash: &str) -> bool {
 
 /// Whether pipelines are logged with the handle the bridge names them by: with
 /// `WINMAC_METAL_GPU_TIMES` (its per-pipeline times) or `WINMAC_METAL_FRAME_LEVELS=2`
-/// (its per-frame pipeline counts).
+/// (its per-frame pipeline counts), and with `WINMAC_PROGRAM_NAMES=1`, so that a GPU fault's trail can be read.
 fn names_handles() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var_os("WINMAC_METAL_GPU_TIMES").is_some()
             || std::env::var("WINMAC_METAL_FRAME_LEVELS").as_deref() == Ok("2")
+            || std::env::var("WINMAC_PROGRAM_NAMES").as_deref() == Ok("1")
     })
 }
 
@@ -1487,6 +1509,10 @@ mod tests {
         assert!(known.len() == 2 && READ_PAST_THE_END.iter().all(|h| known.contains(*h)));
         let list = parse_bounds_for("24DA8A76EE9D2BDA, 0123456789abcdef");
         assert!(list.len() == 2 && list.contains("24da8a76ee9d2bda") && !list.contains("655606bde02cfb00"));
+        let particles = parse_bounds_for("particles");
+        assert!(particles.len() == PARTICLES_PAST_THE_END.len() && PARTICLES_PAST_THE_END.iter().all(|h| particles.contains(*h)));
+        let both = parse_bounds_for("1,particles,0123456789abcdef");
+        assert_eq!(both.len(), 2 + PARTICLES_PAST_THE_END.len() + 1);
     }
 
     #[test]

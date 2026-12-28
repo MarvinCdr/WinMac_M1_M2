@@ -486,7 +486,7 @@ pub(crate) struct Recording {
     /// The title's vertex buffers by slot (pipelines with input layouts).
     vertex: [Option<VertexView>; 16],
     /// Depth/stencil textures used in the current segment (keyed by `Arc::as_ptr`).
-    twin_uses: std::collections::HashMap<usize, TwinUse>,
+    twin_uses: crate::map_fold::FoldMap<usize, TwinUse>,
     /// Depth/stencil table descriptors discovered in `arguments()` for the current call.
     pending_twin_uses: Vec<(Arc<MetalTexture>, bool)>,
     /// `WINMAC_TEXTURE_BACK` textures written in the current segment, downloaded on segment close.
@@ -553,7 +553,7 @@ impl Default for Recording {
             pass: None,
             thread_counts: [0; 3],
             vertex: [None; 16],
-            twin_uses: std::collections::HashMap::new(),
+            twin_uses: Default::default(),
             pending_twin_uses: Vec::new(),
             texback_targets: Vec::new(),
             pending_clears: Vec::new(),
@@ -1309,7 +1309,7 @@ impl Recording {
                                     .and_then(crate::descriptor::host::structure_location),
                                 _ => None,
                             };
-                            let empty = positions.is_none() && crate::metal::rt::empty_program(&shader.hash);
+                            let empty = positions.is_none() && (crate::metal::rt::empty_program(&shader.hash) || (!table && crate::metal::rt::far_out(&shader.hash, s_k)));
                             let found = if world && positions.is_none() { crate::metal::rt::traced_world(title, empty) } else { crate::metal::rt::traced(title, s_k, empty) };
                             let Some((header, array, kept)) = found else { return false };
                             // `WINMAC_RAY_QUERIES=1`: said once a program, at its first dispatch that traces.

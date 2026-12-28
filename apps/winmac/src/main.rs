@@ -50,11 +50,15 @@ mod tables;
 mod translate;
 mod spin_fixes;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod mixer_direct;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod mixer_filter;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod path_table;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod title_code;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod fence_sleep;
 #[cfg(windows)]
 mod weather;
 

@@ -54,16 +54,22 @@ struct SettingsPage: View {
                 sections.pickerStyle(.segmented).labelsHidden().fixedSize()
                 sections.pickerStyle(.menu).fixedSize()
             }
-            VStack(spacing: 0) {
-                ForEach(shown) { option in
-                    if let heading = SettingsTab.headings[option.id] {
-                        if option.id != shown.first?.id { Divider() }
-                        Text(heading).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 10)
-                    } else if option.id != shown.first?.id { Divider().padding(.leading, 16) }
-                    OptionRow(s: s, option: option, selected: selection == option.id) { selection = option.id; inspector = true }
-                }
-            }.card().clipShape(RoundedRectangle(cornerRadius: 12))
+            if tab == .rays {
+                RayFixCard(s: s) { rows(shown.filter { SettingsTab.rayFix.contains($0.id) }, headings: false) }
+            }
+            let rest = tab == .rays ? shown.filter { !SettingsTab.rayFix.contains($0.id) } : shown
+            VStack(spacing: 0) { rows(rest) }.card().clipShape(RoundedRectangle(cornerRadius: 12))
             extras
+        }
+    }
+
+    private func rows(_ options: [Option], headings: Bool = true) -> some View {
+        ForEach(options) { option in
+            if headings, let heading = SettingsTab.headings[option.id] {
+                if option.id != options.first?.id { Divider() }
+                Text(heading).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 10)
+            } else if option.id != options.first?.id { Divider().padding(.leading, 16) }
+            OptionRow(s: s, option: option, selected: selection == option.id) { selection = option.id; inspector = true }
         }
     }
 
@@ -100,13 +106,94 @@ struct SettingsPage: View {
         case .advanced:
             note("Settings of the game's own file that its menus do not show. Default leaves each as it is; a choice is written before the next start.")
         case .rays:
-            note("For Lighting = Hardware rays. On an M1/M2 (no ray hardware) turn on the indoor sky fix, fewer barriers and fast-built structures; the others are diagnostics or did not help here (see each).")
+            note("For Lighting = Hardware rays. Those below the first card are diagnostics, or did not help on an M2 Pro (see each).")
         case .zverdvd:
             note("Speed-ups ported from ZverDVD (GPL-3.0), each off unless turned on. Measure on this Mac before keeping one. Shader ones translate shaders again once.")
         }
     }
 
     private func note(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
+}
+
+/// Ray tracing on an M1 or M2 as one choice, what each costs, and the settings of the indoor sky fix.
+private struct RayFixCard<Rows: View>: View {
+    @ObservedObject var s: Session
+    @ViewBuilder let rows: () -> Rows
+
+    /// Milliseconds of GPU a frame, measured on an M2 Pro on 27 and 28 December 2026.
+    private static var costs: [(String, String)] { [
+        ("Tracing the rays", "about 14 ms of a 74 ms frame"),
+        ("Of it, light that bounces off things", "about 10 ms"),
+        ("Keeping the scene ready for rays", "1 to 2 ms standing, about 5 moving"),
+    ] }
+
+    private var says: String {
+        switch s.settings.rayMode {
+        case .off: "The fastest. Light indoors and reflections are estimated from the picture."
+        case .light: "Faster than complete rays, but on an M1 or M2 the rays find nothing: by day, sky light gets into rooms and tints them."
+        case .enhanced:
+            switch s.settings.rayQuality ?? 75 {
+            case 80...: "Made to look like complete rays for less work: only small objects are missing from reflections, and moving people are brought up to date for rays every second time."
+            case 60...: "Real rays for rooms, streets and reflections. Bounced light leaves out the far world. Under 70, people and other things their size are left out of reflections."
+            case 25...: "Rays meet buildings and other large things only. People and furniture are missing from reflections, and from 50 down light in rooms is held close to an estimate from the picture."
+            case 10...: "Reflections still come from the real scene, buildings mostly. Bounced light is an estimate from the picture."
+            default: "The look of light rays with rooms held to their own light: no scene for rays, everything is an estimate from the picture."
+            }
+        case .full: "Rays find the real scene, so light indoors and reflections are right. The heaviest choice: these chips have no hardware for rays."
+        case nil: "Another lighting mode is chosen in Picture. Pick one here to change it."
+        }
+    }
+
+    /// Enhanced's own control: every step of 5, and the four levels to jump to.
+    private var quality: some View {
+        let now = s.settings.rayQuality ?? 100
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Ray quality").font(.callout.weight(.semibold))
+                Spacer(minLength: 16)
+                Text("\(now)%").monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: Binding(get: { Double(now) }, set: { s.settings.choose(rayQuality: Int($0.rounded())) }), in: 5...100, step: 5)
+                .labelsHidden().accessibilityLabel("Ray quality").accessibilityValue("\(now) percent")
+            HStack(spacing: 8) {
+                ForEach(Settings.rayLevels, id: \.quality) { level in
+                    Button("\(level.name) \(level.quality)%") { s.settings.choose(rayQuality: level.quality) }
+                        .disabled(level.quality == now)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Ray tracing on M1 and M2").font(.headline)
+                Picker("Ray tracing on M1 and M2", selection: Binding(
+                    get: { s.settings.rayMode }, set: { if let mode = $0 { s.settings.choose(rays: mode) } })) {
+                    ForEach(Settings.RayMode.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                if s.settings.rayMode == .enhanced { quality }
+                Text(says).font(.callout).foregroundStyle(.secondary).wraps()
+                if s.settings.rayMode == .full || s.settings.rayMode == .enhanced {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(s.settings.rayMode == .enhanced ? "What complete rays cost" : "What makes it heavy").font(.callout.weight(.semibold))
+                        ForEach(Self.costs, id: \.0) { name, cost in
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(name).wraps()
+                                Spacer(minLength: 16)
+                                Text(cost).monospacedDigit().foregroundStyle(.secondary)
+                            }.font(.callout).accessibilityElement(children: .combine)
+                        }
+                        Text("Measured on an M2 Pro. It changes with the place and the render size.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }.padding(16)
+            if s.settings.rayMode == .full || s.settings.rayMode == .enhanced {
+                Divider()
+                rows()
+            }
+        }.card().clipShape(RoundedRectangle(cornerRadius: 12))
+    }
 }
 
 /// One option: what it is, its menu, and a way back to its default.

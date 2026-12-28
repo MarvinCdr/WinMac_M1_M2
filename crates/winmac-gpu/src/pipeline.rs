@@ -198,7 +198,10 @@ fn spill_to(dir: &std::path::Path, before: Option<&HashMap<[u8; 32], u64>>, shad
     let path = spill_path(dir, full);
     let there = match before.and_then(|b| b.get(full)) {
         Some(&size) => size == shader.size as u64,
-        None => std::fs::File::open(&path).is_ok(),
+        // A previous run may have left a short file; seeking to the end costs less than the metadata under Wine.
+        None => std::fs::File::open(&path)
+            .and_then(|mut file| std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0)))
+            .is_ok_and(|len| len == shader.size as u64),
     };
     if !there {
         let Some(shard) = path.parent() else { return };
@@ -2106,6 +2109,24 @@ mod tests {
             None
         });
         assert_eq!(*seen.borrow(), [("vertex", 0x1000, 7)]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spilling_replaces_a_container_of_the_wrong_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = b"synthetic container";
+        let full = *blake3::hash(bytes).as_bytes();
+        let path = spill_path(dir.path(), &full);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for size in [0, bytes.len() - 1, bytes.len() + 1] {
+            std::fs::write(&path, vec![0; size]).unwrap();
+            let shader = Shader::new("pixel", bytes);
+            spill_to(dir.path(), &shader, &full);
+            assert_eq!(shader.spilled.get(), Some(&full));
+            assert!(shader.container.lock().unwrap().is_empty());
+            assert_eq!(crate::read_file(&path).unwrap(), bytes, "old length {size}");
+        }
     }
 
     /// A spilled container leaves memory, is on disk whole, and one already

@@ -11,7 +11,7 @@
 
 > ## WinMac M1/M2 (this fork)
 >
-> **Updated to the latest version: [WinMac v0.1.20](https://github.com/sahib453/WinMac/releases/tag/v0.1.20) (27 Dec 2026), with our M1/M2 changes on top.**
+> **Updated to the latest version: [WinMac v0.1.20](https://github.com/sahib453/WinMac/releases/tag/v0.1.20) (27 Dec 2026), with our M1/M2 changes on top. Last change here: 28 Dec 2026.**
 >
 > For Macs with an M1 or M2 of any kind (base, Pro, Max, Ultra; 16 GB and up). Tuned and measured on one machine, an **M2 Pro with 32 GB**; what we say about other models is an estimate unless a line says otherwise. These chips have no ray-tracing or mesh hardware, and most of our changes are about that. Our speed-ups, ray-tracing fixes and picture options are switches, **off until you turn them on**. A few fixes are always active, among them the texture memory handling of v0.1.14, kept because the newer one gave GPU faults on our M2 Pro.
 >
@@ -74,11 +74,12 @@
 > - The first start after an update translates every shader again, once.
 > - **Ever pressed *Install the engine*?** Then the original engine is what starts, and nothing of this fork's engine runs. The two setup scripts above now set it aside by themselves (`target/ready-built-…`, nothing is deleted).
 > - When WinMac.app offers **Update & Restart**, choose **Later**: that is upstream's update. This fork is updated with `git pull`, after we have merged the new version.
+> - The update of 28 Dec changes the shader translation: the first start after it takes some minutes more, once.
 > - To go back to the previous version: `git checkout m2pro-v0.1.19` and run the same scripts.
 >
 > ### What v0.1.20 brings to M1 and M2
 >
-> From upstream ([full notes](https://github.com/sahib453/WinMac/releases/tag/v0.1.20)). We have built it with our changes, but **not measured it in play yet**: the frame rates on this page are from v0.1.18 and v0.1.19.
+> From upstream ([full notes](https://github.com/sahib453/WinMac/releases/tag/v0.1.20)). Played with our changes for two days on an M2 Pro ([numbers](#measured-on-v0120-m2-pro-32-gb)); the *Recommended config* below was measured on v0.1.18.
 >
 > - **On by itself:** power lines without dark dots, better generated frames in SDR, a faster *No rays* lighting pass, GPU fences kept alive until they are used, smaller fixes for saves, controls and the map. On **M1** the newer frame generation is on too (upstream measured 0.95 ms a frame against 1.71 on an M1 Max), and two more shader clean-up passes.
 > - **Worth trying on M1/M2, off by default** (page *All switches*, one at a time): `WINMAC_IDLE_TEXTURE_MEMORY=60` gives unused texture memory back (for 16 GB), `WINMAC_SHADER_CLEAN_PASSES=223` on M2 (the passes M1 now has), `WINMAC_LDS_WAITS=1` and `WINMAC_LANE_BRANCHES=1` (less GPU waiting), `WINMAC_METAL_DISCARD_LOADS=1` (less loading around drawing), and `WINMAC_MIP_GUARDS=1`, `WINMAC_WAIT_EVENTS=1`, `WINMAC_TEXTURE_ROOM=1` (against crashes).
@@ -89,7 +90,12 @@
 > - **Controls that lag or stay held at 100 % CPU** (27 Dec 2026, `WINMAC_INPUT_PRIORITY=1`, *Controls first* on the page *All switches*, off by default). Every key and controller report passes through one thread of Wine that ran behind the game's own 13 job threads: with every core busy it waited its turn while the frame rate held. With the switch it answers first. In our offline test on an M2 Pro with all cores busy, its longest answer went from 26-202 ms to 0.25 ms at most, and the busy threads got through about the same work. **Not measured in play yet:** tell us if it helps you. Wine is built again for it: run the setup scripts of [Update](#update-this-fork).
 > - **Controller input that arrives seconds late** (27 Dec 2026, always on; WinMac's pull request #695): Wine kept every unread controller report, one for each axis that moved, so with two sticks moving the queue could grow and the game got older and older input, such as a shot that comes a couple of seconds after the trigger. Now at most 32 wait, and the axes of one reading are one report. Its author measured it fixed on an M4 Pro under Rosetta; on the native ARM64 engine it is **not measured in play yet**. Wine is built again for it: run the setup scripts of [Update](#update-this-fork).
 > - **Choice of frame generator:** WinMac (MetalFX), ZverDVD's or MetalDuck's, each with its own options. Generated frames do not count as real fps.
-> - **Rays tab:** the indoor light fix and every ray-tracing switch in one place, with a note on what we tried and do not recommend.
+> - **Ray tracing in one card** (28 Dec 2026, *Settings → Rays*): *No rays*, *Light rays*, *Enhanced* and *Complete rays*, with what makes rays heavy. **Enhanced** has a quality control from 5 to 100: see [below](#pick-how-much-ray-tracing-you-want). New, **not measured in play yet**.
+> - **Ray structures built side by side** (`WINMAC_MTL4_RT_M3_SPLIT=1`, part of *Complete rays*): in busy moments on an M2 Pro, 5.4 ms a frame where 8.6 was expected.
+> - **Quick shots count** (28 Dec 2026): a trigger pulled and let go between two frames is no longer missed. In our test at 14 frames a second 13 of 13 pulls arrived, before 3 of 13.
+> - **31 of WinMac's open pull requests** that suit M1 and M2, nearly all as switches that are off: #430 #451 #482 #554 #561 #621 #646 #648 (part) #653 #654 #695 #698 #723 #761 #762 #763 #764 #767 #786 #787 #788 #790 #793 #794 #813 #815 #816 #828 #830 #834 #842. Thanks to their authors.
+> - **MetalDuck can make two or three frames** between two real ones, and keep text and the map whole (after [Silvex](https://github.com/zidhuship/silvex), GPL-3.0). Under about 20 real fps generated frames still break up in motion and add delay: leave frame generation off there.
+> - **Render scale** never goes under a third of the output: past that MetalFX and FSR 4 do not run, and edges shook.
 > - **Merged world** (`WINMAC_METAL_RT_WORLD=1`, experimental): traces the largest standing objects as one structure. **Leave it off:** it was faster in our offline tests, but in play on an M2 Pro we measured no gain.
 > - **Advanced graphics** now reach the game's settings in memory; before, some of them had no effect.
 >
@@ -124,6 +130,8 @@
 > |---|---|
 > | **Real frames** | 12-17.5, mostly steady at **14.5-15.2**, sometimes 20-22 |
 > | With frame generation (ZverDVD's) | 24.5-33 shown |
+>
+> **With this fork's own program** (28 Dec 2026, logs of the same player, 672 × 368 drawn, no rays): **13.8 fps on average** with frame generation off, worst frame 245 ms, no GPU errors, and no late input any more ("solved"). With frame generation on: 13.1, worst frame 668 ms, and shots still came late at times. So on this Mac: *Controls first* on, frame generation off.
 >
 > Settings: output 1024 × 576 with 33% asked for, which upstream's program does not take (44% is its least): a log from this Mac shows the game drawing 682 × 384. With this fork's program 33% is taken (about 338 × 190): quicker and much softer, so ask for 66% to keep the same picture. Also FSR 4 Lite, no rays, crowds and traffic 10%, draw distance 20%. The processor often sits at 100% there, and then the controls can stop answering: `WINMAC_INPUT_PRIORITY=1` (above) is meant for that, and is **not in this list** because upstream's program does not know it: it has not been tried in full on this Mac yet.
 >
@@ -182,7 +190,44 @@
 >
 > **The cost.** Real rays are real work for a GPU without ray-tracing hardware: building the structures (~6 ms a frame) plus the tracing itself in software. On our M2 Pro the same settings go from about **20 fps** (empty rays) to about **14 fps** (real rays), GPU ~50 → ~70 ms a frame. We are working on bringing that cost down (fewer and grouped build passes, faster tracing that keeps the picture exact), measured one step at a time. `WINMAC_MTL4_RT_M3_LEAN=1` is the first step: it leaves out about three quarters of the build barriers.
 >
-> **How to apply it** (on top of the recommended config): set on the page *All switches*
+> #### Pick how much ray tracing you want
+>
+> *Settings → Rays*, the first card (changes count from the next start):
+>
+> | Choice | What you get |
+> |---|---|
+> | **No rays** | The fastest. Light indoors and reflections are estimated from the picture. |
+> | **Light rays** | Rays that find nothing on M1/M2: quick, but sky-coloured rooms by day. |
+> | **Enhanced**, 5-100 % | From the look of light rays with rooms held to their own light (5) to nearly the look of complete rays (100). |
+> | **Complete rays** | Everything real, with the fix above. The heaviest. |
+>
+> What Enhanced leaves out as the number falls. The last two columns are an offline test on a real street scene, near world only, not frame rates:
+>
+> | Level | Rays go past | Time tracing | Rays that still hit the same place |
+> |---|---|---|---|
+> | **100 Best** | objects under 0.5 m | -7 % | 99.9 % |
+> | **75 High** | under 1.3 m; bounced light also past the far world | -12 to -16 % | 97-98 % |
+> | **50 Medium** | under 3.75 m (people, furniture); light from rays is capped | -15 to -22 % | 91-96 % |
+> | **25 Low** | under 6.6 m | about -29 % | 88-89 % |
+> | **10-20** | as Low, and bounced light is an estimate; reflections stay real | not measured | not measured |
+> | **5** | everything: no scene for rays, light is an estimate | none | none |
+>
+> People and plants are also brought up to date less often: every second time, under 60 every fourth. **Not played yet**, indoors included: tell us how it looks on your Mac.
+>
+> #### Measured on v0.1.20 (M2 Pro, 32 GB)
+>
+> Our own play sessions, frame generation off. Different routes, so compare with care:
+>
+> | Rays | Output, render | Real fps, average | GPU a frame |
+> |---|---|---|---|
+> | No rays | 1280 × 720, 50 % | 18.7 | 54 ms |
+> | Complete rays | 1280 × 720, 50 % | 12.6 | 84 ms |
+> | Complete rays | 1920 × 1080, 44 % | 11.7-12.6 | 75-89 ms |
+> | Enhanced at 5 | 1280 × 720, 704 × 400 drawn | 16.3 (40 seconds only) | 64 ms |
+> | Enhanced at 5 | 1664 × 936, 44 % | 13.4 | 76 ms |
+> | Enhanced at 5 | 1920 × 1080, 44 % | 14.0 (90 seconds) | 74 ms |
+>
+> **By hand.** The card sets the first two of these; the others go on the page *All switches*:
 >
 > ```
 > WINMAC_MTL4_RT_M3=2
@@ -206,6 +251,7 @@
 > The upscaler and frame generation chosen in F10 win over the launcher: leave F10's upscaler on *default* to use the launcher's choice.
 >
 > **Known problems**
+> - **A rare GPU fault** on M1/M2 (`iogpu=11` in the log): the game stops and the whole screen can freeze for some seconds. We have seen it with and without the ray fix, a player had GPU errors on an M1 Pro with 16 GB too, and we do not know the cause yet. Save often. If it happens to you, set `WINMAC_PROGRAM_NAMES=1` (*Log shader names*) and keep the log: the next one then names the programs that were running.
 > - Native ARM64 (CrossArch): pipeline preparation crashes or stalls at the same pipeline (seen on a 16 GB M2 Pro with Apple's standalone converter in /usr/local/lib): turn on **Native ARM64: Rosetta's shader converter** (`WINMAC_ARM64_MSC=rosetta`), or play on Rosetta 2. On Rosetta, a crash while *Preparing shaders*: `WINMAC_NATIVE_PREBUILD=0`.
 > - The first Play right after the shader pack can end without the game starting ("View Log"): close WinMac, end leftover `wine` processes (or restart the Mac), and press Play again.
 > - Benchmark scenes (Benchmarks page) can hang the GPU on M2 with hardware rays right after the scene teleports. Use No rays for scenes.

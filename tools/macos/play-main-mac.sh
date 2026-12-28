@@ -366,7 +366,7 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # other GPUs keep it off unless WINMAC_METALFX_FG_SPACING=1 is set.
   # tools/macos/setup-arm64.sh alone makes no target/metal, only the ARM64 bridge's folder: the same program is in there.
   fg_family=0
-  for fg_dir in metal metal-arm64; do
+  for fg_dir in "${BRIDGE_DIR:-metal}" metal metal-arm64; do
     fg_family=$("$(dirname "$0")/../../target/$fg_dir/gpu-family" 2> /dev/null) && break
     fg_family=0
   done
@@ -428,6 +428,11 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
     1009|1010) ;;
     *) d WINMAC_SHADER_CLEAN_PASSES 31 ;;
   esac
+  # Lighter shaders (docs/tuning.md). Applies to: Apple family 9 (M3, M4), measured on an M3 Max only. 0 turns each off.
+  if [ "$fg_family" = 1009 ]; then
+    d WINMAC_OWN_LIGHTS 2;  d WINMAC_SHADER_BITS 1; d WINMAC_CUBE_DIRECT 1
+    d WINMAC_TYPED_ONE 1;   d WINMAC_SLOT_NULLS 1
+  fi
   # With hardware rays the top-level structures are updated where they stand, 12 times in a row at most, in place of
   # being built each frame. Measured on Apple family 10 (M5 Pro) only.
   if [ "$fg_family" = 1010 ] && [ "${WINMAC_METAL_RT:-}" = only ]; then d WINMAC_METAL_RT_TOP_REFIT 12; fi
@@ -485,7 +490,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_DSTORAGE_BATCH 1
   d WINMAC_HANDLE_FIX 1
   d WINMAC_XINPUT_ASYNC 1
-  d WINMAC_METALFX_FG_PROJECT 1
+  # Not measured in play on Apple family 8 (M2): only when asked for there.
+  if [ "$fg_family" = 1008 ]; then d WINMAC_METALFX_FG_PROJECT 0; else d WINMAC_METALFX_FG_PROJECT 1; fi
   d WINMAC_METALFX_FG_EDGE 1
   # Generated frames made by one step that checks each motion against both rendered frames, in place of MetalFX and the
   # guards: far less tearing under the car, at poles and overhead wires, for 1.6 ms of GPU a frame against 3.3 of MetalFX

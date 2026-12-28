@@ -503,7 +503,9 @@ impl Lower<'_> {
             }
         };
         let structure = self.query_structure(q.structure)?;
+        let world = world_of(q.structure).is_some();
         let flags = match q.query.opaque {
+            _ if world => 0x02,
             Opaque::Force => 0x01,
             Opaque::Only => 0x80,
             Opaque::Found => 0,
@@ -513,6 +515,7 @@ impl Lower<'_> {
             // search ends there too (accept the first hit).
             | if c.state_kept { 0x04 } else { 0 }
             | match q.query.cull {
+                _ if world => 0,
                 Cull::None => 0,
                 Cull::Back => 0x10,
                 Cull::Front => 0x20,
@@ -530,7 +533,13 @@ impl Lower<'_> {
             Some(g) => self.s.m.bin(self.cur, Bin::And, g, valid),
             None => valid,
         };
-        let (zero, one) = (self.s.m.i32(0), self.s.m.i32(1));
+        let (zero, mut one) = (self.s.m.i32(0), self.s.m.i32(1));
+        if world {
+            // (The mask goes along above the pass's kind: the stepping instruction tests it.)
+            let eight = self.s.m.i32(8);
+            let high = self.s.m.bin(self.cur, Bin::Shl, mask, eight);
+            one = self.s.m.bin(self.cur, Bin::Or, high, one);
+        }
         let pass = self.s.m.select(self.cur, traced, one, zero);
         self.write(inst, crate::ir::sites::SCRATCH, pass, None);
         let at = self.begin_guarded(Some(traced));
@@ -600,6 +609,15 @@ impl Lower<'_> {
         self.s.m.bin(block, Bin::And, word, low)
     }
 
+    /// A pass's kind out of [`crate::ir::sites::SCRATCH`]: of the merged world the ray's mask is above it.
+    fn pass_kind(&mut self, q: &crate::emit::queries::Planned, pass: V) -> V {
+        if world_of(q.structure).is_none() {
+            return pass;
+        }
+        let low = self.s.m.i32(0xFF);
+        self.s.m.bin(self.cur, Bin::And, pass, low)
+    }
+
     /// The stepping instruction: the query's next candidate, or once its
     /// committed hit where the walk has not seen it, as what the walk's
     /// triangle code reads of a triangle node (`ir::sites::Fed`).
@@ -626,7 +644,8 @@ impl Lower<'_> {
         let before = inst.read(SCRATCH).ok_or("a query's pass that is not read")?;
         let before = self.i32_of(before)?;
         let one_ = self.s.m.i32(1);
-        let live = self.s.m.cmp(self.cur, pred::EQ, before, one_);
+        let kind = self.pass_kind(q, before);
+        let live = self.s.m.cmp(self.cur, pred::EQ, kind, one_);
         let stepped = match guard {
             Some(g) => self.s.m.bin(self.cur, Bin::And, g, live),
             None => live,
@@ -657,20 +676,41 @@ impl Lower<'_> {
                 self.s.op(cand, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 203, &[rq]),
             ),
             Some(k) => {
-                let crate::ir::sites::Mask::Fixed(mask) = c.mask else {
-                    return Err("a merged world's query with a mask not known here");
-                };
+                use crate::emit::queries::{WORLD_GEOMETRY, WORLD_OPAQUE, WORLD_TURNED, WORLD_UNCULLED};
                 let e = self.world_entry(cand, rq, true, k, 0, 4);
-                let (zero, index) = (self.s.m.i32(0), self.s.m.i32(0x7FFF_FFFF));
-                let mirrored = self.s.m.cmp(cand, pred::SLT, e[2], zero);
-                front_c = self.s.m.bin(cand, Bin::Xor, front_c, mirrored);
+                let zero = self.s.m.i32(0);
+                let bit = |l: &mut Self, b: usize, x: V, bits: u32| {
+                    let bits = l.s.m.i32(bits);
+                    let x = l.s.m.bin(b, Bin::And, x, bits);
+                    l.s.m.cmp(b, pred::NE, x, zero)
+                };
+                let turned = bit(self, cand, e[2], WORLD_TURNED);
+                front_c = self.s.m.bin(cand, Bin::Xor, front_c, turned);
+                let index = self.s.m.i32(WORLD_GEOMETRY);
                 let g = self.s.m.bin(cand, Bin::And, e[2], index);
-                let mask = self.s.m.i32(u32::from(mask) << 24);
-                let met = self.s.m.bin(cand, Bin::And, e[3], mask);
-                let met = self.s.m.cmp(cand, pred::NE, met, zero);
+                // (The mask, from above the pass's kind, and the object's: its top byte.)
+                let sixteen = self.s.m.i32(16);
+                let mask = self.s.m.bin(cand, Bin::Shl, before, sixteen);
+                let mask = self.s.m.bin(cand, Bin::And, mask, e[3]);
+                let mut met = bit(self, cand, mask, 0xFF00_0000);
+                if q.query.cull == crate::ir::sites::Cull::Back {
+                    let unculled = bit(self, cand, e[2], WORLD_UNCULLED);
+                    let faces = self.s.m.bin(cand, Bin::Or, front_c, unculled);
+                    met = self.s.m.bin(cand, Bin::And, met, faces);
+                }
                 let seen = self.s.m.new_block();
                 self.s.m.terminate(cand, Term::CondBr(met, seen, c0));
                 cand = seen;
+                if q.query.opaque == crate::ir::sites::Opaque::Found {
+                    // An opaque one is taken here, as the host takes it of a plain structure.
+                    let opaque = bit(self, cand, e[2], WORLD_OPAQUE);
+                    let (take, open) = (self.s.m.new_block(), self.s.m.new_block());
+                    self.s.m.terminate(cand, Term::CondBr(opaque, take, open));
+                    let void = self.s.t.void;
+                    self.s.op(take, "rayQuery_CommitNonOpaqueTriangleHit", Attr::NoUnwind, void, 182, &[rq]);
+                    self.s.m.terminate(take, Term::Br(c0));
+                    cand = open;
+                }
                 (e[0], g)
             }
         };
@@ -681,15 +721,22 @@ impl Lower<'_> {
         let one = self.s.m.i32(1);
         let hit = self.s.m.cmp(last, pred::EQ, status, one);
         let t_l = self.s.op(last, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, &[rq]);
-        let front_l = self.s.op(last, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1t, 192, &[rq]);
+        let mut front_l = self.s.op(last, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1t, 192, &[rq]);
         let u_l = self.s.op(last, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, 194, &[rq, x0]);
         let v_l = self.s.op(last, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, 194, &[rq, x1]);
-        // (Of the merged world the host commits nothing itself: no lane reads these there.)
         let (n_l, g_l) = match world {
             None => (
                 self.instance_word(last, rq, 215),
                 self.s.op(last, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, &[rq]),
             ),
+            Some(k) if q.query.opaque == crate::ir::sites::Opaque::Found => {
+                let e = self.world_entry(last, rq, false, k, 0, 4);
+                let (index, zero) = (self.s.m.i32(crate::emit::queries::WORLD_GEOMETRY), self.s.m.i32(0));
+                let turned = self.s.m.cmp(last, pred::SLT, e[2], zero);
+                front_l = self.s.m.bin(last, Bin::Xor, front_l, turned);
+                (e[0], self.s.m.bin(last, Bin::And, e[2], index))
+            }
+            // (Nothing is committed but by the walk's own code: no lane reads these.)
             Some(_) => (self.s.m.i32(0), self.s.m.i32(0)),
         };
         let p_l = self.s.op(last, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 210, &[rq]);
@@ -711,7 +758,8 @@ impl Lower<'_> {
         let n = joined(self, i32t, n_c, n_l);
         let geometry = joined(self, i32t, g_c, g_l);
         let primitive = joined(self, i32t, p_c, p_l);
-        let pass = joined(self, i32t, one, pass_l);
+        // (With the merged world's mask still above it.)
+        let pass = joined(self, i32t, if world.is_some() { before } else { one }, pass_l);
         // The node test's dwords: the sign 1.0 for a front face and -1.0
         // for a back face, and the others times it, so the walk's own
         // division by it gives them back exactly.
@@ -786,6 +834,7 @@ impl Lower<'_> {
         let pass = self.i32_of(pass)?;
         let (f32t, void) = (self.s.t.f32, self.s.t.void);
         let one = self.s.m.i32(1);
+        let pass = self.pass_kind(q, pass);
         let candidate = self.s.m.cmp(self.cur, pred::EQ, pass, one);
         let ran = match guard {
             Some(g) => self.s.m.bin(self.cur, Bin::And, g, candidate),
@@ -938,7 +987,7 @@ impl Lower<'_> {
                 Field::InstanceContribution if world => vec![entry(l, 0)],
                 Field::TriangleGeometry if world => {
                     let g = entry(l, 2);
-                    let (g, eight) = (low(l, g, 0x7FFF_FFFF), l.s.m.i32(8));
+                    let (g, eight) = (low(l, g, crate::emit::queries::WORLD_GEOMETRY), l.s.m.i32(8));
                     vec![l.s.m.bin(c, Bin::Shl, g, eight)]
                 }
                 Field::InstanceTransform(row) if world => {
@@ -1001,7 +1050,7 @@ impl Lower<'_> {
                     let pool = l.s.root_uav_handle(SLOT_POOL, false);
                     let (instance, geometry) = if world {
                         let e = l.world_entry(l.cur, rq, candidate, k, 0, 4);
-                        (e[1], low(l, e[2], 0x7FFF_FFFF))
+                        (e[1], low(l, e[2], crate::emit::queries::WORLD_GEOMETRY))
                     } else {
                         (state(l, if candidate { 201 } else { 207 }), state(l, if candidate { 203 } else { 209 }))
                     };
@@ -1076,7 +1125,11 @@ impl Lower<'_> {
             // candidate's, but in the last pass, which feeds the committed
             // hit (the query has no candidate then), the committed hit's.
             let pass = inst.read(crate::ir::sites::SCRATCH).ok_or("a candidate's field read with no pass")?;
-            let pass = self.i32_of(pass)?;
+            let mut pass = self.i32_of(pass)?;
+            if views[0].1 {
+                let low = self.s.m.i32(0xFF);
+                pass = self.s.m.bin(self.cur, Bin::And, pass, low);
+            }
             // (0 before 2, as the constants were first numbered.)
             let (_, two) = (self.s.m.i32(0), self.s.m.i32(2));
             let last = self.s.m.cmp(self.cur, pred::EQ, pass, two);

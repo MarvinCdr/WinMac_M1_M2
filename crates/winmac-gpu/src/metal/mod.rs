@@ -535,13 +535,14 @@ impl Metal {
         a.ok != 0
     }
 
-    /// `WINMAC_METAL_RT_WORLD`: the bottom level `desc` describes (and was sized with), built into `structure` on a queue apart
-    /// from the title's, waited for here: its GPU time in microseconds, or `None` where it failed. Not on a thread of the title's.
-    pub(crate) fn build_apart(&self, desc: &bridge::RtDesc, structure: Handle) -> Option<u64> {
-        let mut a = bridge::StructureArgs { op: 2, count: 1, descs: std::ptr::from_ref(desc) as u64, handle: structure, ..Default::default() };
+    /// `WINMAC_METAL_RT_WORLD`: the bottom level `desc` describes (and was sized with), built on a queue apart from the title's and
+    /// compacted, waited for here: it, its bytes and its GPU time in microseconds, or `None` where it failed. Not on a thread of
+    /// the title's.
+    pub(crate) fn build_apart(&self, desc: &bridge::RtDesc) -> Option<(Object, u64, u64)> {
+        let mut a = bridge::StructureArgs { op: 2, count: 1, descs: std::ptr::from_ref(desc) as u64, ..Default::default() };
         // SAFETY: the entry's struct; the description, its geometry words and the buffers they name live through the call.
         unsafe { self.bridge.call(Call::Structure, &mut a) };
-        (a.ok != 0).then_some(a.size)
+        (a.ok != 0).then_some((Object { handle: a.handle, resource_id: a.resource_id }, a.size, a.count))
     }
 
     /// `WINMAC_METAL_RT`: a Metal acceleration structure of `size` bytes, resident until
@@ -725,6 +726,20 @@ impl Metal {
         targets: &RenderTargets,
         inputs: &[VertexInput],
     ) -> Result<RenderPipeline, String> {
+        self.render_pipeline_with(first, fragment, targets, inputs, false)
+    }
+
+    /// [`Self::render_pipeline`]; with `keep_bounds` the stages' reads past a view's end give 0 also where
+    /// `WINMAC_METAL_BOUNDS=0` would leave the checks out (`WINMAC_METAL_BOUNDS_FOR`, kind flag
+    /// [`bridge::KEEP_BOUNDS`]).
+    pub(crate) fn render_pipeline_with(
+        &self,
+        first: Program<'_>,
+        fragment: Option<&[u8]>,
+        targets: &RenderTargets,
+        inputs: &[VertexInput],
+        keep_bounds: bool,
+    ) -> Result<RenderPipeline, String> {
         let mut input = [VertexInput::default(); 16];
         for (to, from) in input.iter_mut().zip(inputs) {
             *to = *from;
@@ -736,7 +751,7 @@ impl Metal {
         };
         let mesh = kind == 2;
         let mut a = bridge::GraphicsArgs {
-            kind: kind | cached_kind(),
+            kind: kind | cached_kind() | if keep_bounds { bridge::KEEP_BOUNDS } else { 0 },
             first: first.as_ptr() as u64,
             first_len: first.len() as u64,
             geometry: geometry.map_or(0, |g| g.as_ptr() as u64),

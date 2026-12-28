@@ -79,6 +79,37 @@ fi
 # stand-ins for rays that never hit are off: WINMAC_AMBIENT (an even fill light) and WINMAC_ALPHA_LIGHT (clears the
 # fog and glass light volume). WINMAC_AMBIENT=estimate WINMAC_ALPHA_LIGHT=0 put the launcher's back.
 d WINMAC_RAY_SKIP 0
+# WINMAC_RAYS_QUALITY=<5-100> (opt-in, for M1 and M2 with WINMAC_MTL4_RT_M3): how much of the scene rays get, as one number.
+# Unset, rays run in full. At 100, meant to look as good as that, objects under half a metre are left out of what rays meet and
+# what bends is brought up to date every second time. The size grows as the number falls (1.5 m at 70, so people stay in down to
+# there, 3.75 m at 50, 8.25 m at 10; past 10 m walls go and rays see the sky), and from 55 down what bends is brought up to date every fourth time; from 75 down bounced
+# light leaves out the far world; from 50 down light that rays bring in is held to three times the picture's estimate, for a
+# room that lost a wall; from 20 down bounced light is that estimate alone (its rays meet nothing) and reflections, glass and the
+# sun's shadows keep the scene; under 10 no scene is built, as with light rays, and rooms keep the estimate. A switch set by
+# itself wins.
+rays_quality="${WINMAC_RAYS_QUALITY:-}"
+case "$rays_quality" in
+  ""|[5-9]|[1-9][0-9]|100) ;;
+  *) echo "WINMAC_RAYS_QUALITY=$rays_quality is not a number from 5 to 100: rays run in full." >&2
+     rays_quality= ;;
+esac
+if [ -n "$rays_quality" ]; then
+  if [ "$rays_quality" -lt 10 ]; then
+    unset WINMAC_MTL4_RT_M3
+  else
+    if [ "$rays_quality" -ge 70 ]; then rays_cm=$((50 + (100 - rays_quality) * 100 / 30)); else rays_cm=$((150 + (70 - rays_quality) * 45 / 4)); fi
+    d WINMAC_RAYS_MIN_SIZE "$(printf '%d.%02d' $((rays_cm / 100)) $((rays_cm % 100)))"
+    if [ "$rays_quality" -ge 60 ]; then d WINMAC_MTL4_RT_M3_REFIT_EVERY 2; else d WINMAC_MTL4_RT_M3_REFIT_EVERY 4; fi
+    if [ "$rays_quality" -le 75 ]; then d WINMAC_RAYS_NEAR_BOUNCE 1; fi
+    # The irradiance cache's gather and its shadows, and the primary probes. Without WINMAC_RT_FILL's hold this darkens rooms (above).
+    if [ "$rays_quality" -le 20 ]; then d WINMAC_RAY_EMPTY_PROGRAMS b58eb3ca6ee46427,f607780aa8e502d0,3592426e3e9142d8; fi
+  fi
+  if [ "$rays_quality" -le 50 ]; then
+    d WINMAC_RT_FILL 1
+    d WINMAC_AMBIENT_LEFT 3
+    d WINMAC_AMBIENT_SETTLE 1500,50
+  fi
+fi
 # WINMAC_RT_FILL=1 (local, opt-in): keep the screen estimate on with rays, as a cap: what the title's resolve left
 # counts up to WINMAC_AMBIENT_LEFT times the estimate (1.5), reflections held to WINMAC_AMBIENT_REFLECT of the light
 # around (0.5). On an M1/M2 without WINMAC_MTL4_RT_M3 the rays hit nothing and indoor light is the sky's: the cap

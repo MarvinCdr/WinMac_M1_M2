@@ -246,6 +246,11 @@ pub fn run(
         let (count, found) = winmac_loader::amd_sites::translate_insertq_found(image.base() as usize, image.info());
         println!("insertq        {count} of {} found translated to SSE2 {}", found.len(), sites(&found));
     }
+    #[cfg(windows)]
+    if std::env::var("WINMAC_NATIVE_MWAITX").as_deref() == Ok("1") {
+        let (count, found) = winmac_loader::translate_mwaitx_found(image.base() as usize, image.info());
+        println!("mwaitx         {count} of {} found translated to native wait trampolines {}", found.len(), sites(&found));
+    }
     // The title's hang watchdog off, for world loads from slow storage; left on, a crash report names it.
     #[cfg(windows)]
     {
@@ -440,6 +445,10 @@ pub fn run(
             Err(why) => println!("time step      not applied: {why}"),
         }
     }
+    // macOS port: how long before its present a frame begins (`WINMAC_FRAME_LEAD`); nothing without the switch.
+    // SAFETY: the image is mapped, whole, at its base, and none of its threads runs yet.
+    #[cfg(windows)]
+    unsafe { winmac_gpu::lead::find(image.base() as usize) };
     // The title's output size: standard 16:9 display modes use winmac_loader::resolution
     // (unless WINMAC_ULTRAWIDE is set); arbitrary 16:10 / ultrawide / non-standard sizes
     // (or WINMAC_ULTRAWIDE=1) use winmac_ultrawide instead so their code caves at 0x05F4_0966
@@ -834,12 +843,13 @@ pub fn run(
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::spin_fixes::install(image.base()) };
     // Hot functions of the title replaced by quicker ones that do the same (`WINMAC_PATH_TABLE=1`,
-    // `WINMAC_MIXER_FILTER=1`).
+    // `WINMAC_MIXER_FILTER=1`), and the mixer's hand-over left out (`WINMAC_MIXER_DIRECT=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe {
         let size = image.info().size_of_image as usize;
         crate::path_table::install(image.base(), size);
         crate::mixer_filter::install(image.base(), size);
+        crate::mixer_direct::install(image.base(), size);
     }
     // The title's bone matrices with less work (`WINMAC_BONE_MATRICES=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
@@ -848,6 +858,10 @@ pub fn run(
     // The small network of the main characters in two GPU jobs (`WINMAC_CHARACTER_GRAPH=1`, native Metal).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::character_graph::install(image.base(), image.info().size_of_image as usize) };
+    // The title's wait for the GPU sleeps until the fence moves (`WINMAC_FENCE_SLEEP=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    #[cfg(windows)]
+    unsafe { crate::fence_sleep::install(image.base(), image.info().size_of_image as usize) };
     // Four rewrites of hot title code (`WINMAC_HOT_CODE`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_loader::hot_code::install(image.base(), image.info().size_of_image as usize) };
@@ -855,12 +869,24 @@ pub fn run(
     // SAFETY: the mapped title image; no title thread runs yet.
     #[cfg(target_arch = "x86_64")]
     unsafe { winmac_loader::hidden_check::install(image.base(), image.info().size_of_image as usize) };
+    // A thread that waits for its turn in a queue of the title's gives up its core (`WINMAC_QUEUE_TURN=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::queue_turn::install(image.base(), image.info().size_of_image as usize) };
     // The title's sound output stays open over a short stall (`WINMAC_AUDIO_PATIENCE_MS`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_hle::modules::audio::patience::install(image.base(), image.info().size_of_image as usize) };
+    // Three loops of title code with less work (`WINMAC_TITLE_LOOPS`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::title_loops::install(image.base(), image.info().size_of_image as usize) };
+    // The title's job workers are woken only while a job waits (`WINMAC_WAKE_FOR_WORK=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::wakes::install(image.base(), image.info().size_of_image as usize) };
     // The title's instance table is not emptied under its readers (`WINMAC_HANDLE_FIX=1`), and a lookup in it ends.
     // SAFETY: the mapped title image; no title thread runs yet.
     let lookups_end = unsafe { crate::instance_table::install(image.base(), image.info().size_of_image as usize) };
+    // Each thread keeps the pipeline objects the title's lookup gave it (`WINMAC_KEPT_PIPELINES`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::kept_pipelines::install(image.base(), image.info().size_of_image as usize) };
     // The small guard of the same lookup (`WINMAC_GUARD_LOOKUP=1`, winmac_loader::probe_guard) patches the same
     // instructions: only where the fix above is off or could not be placed.
     if !lookups_end && std::env::var("WINMAC_GUARD_LOOKUP").as_deref() == Ok("1") {

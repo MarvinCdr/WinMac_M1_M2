@@ -101,12 +101,14 @@ static void fg_duck_bar(id<MTL4ComputeCommandEncoder> ce) API_AVAILABLE(macos(26
                 visibilityOptions:MTL4VisibilityOptionDevice];
 }
 
-// The frame half-way between `older` and `newer` into `dst`; NO where it cannot be made (MetalFX makes it then).
+// `n` frames between `older` and `newer`, each at its moment `when` (0 older, 1 newer), into `made`; the motion is searched
+// once for all of them. NO where they cannot be made (MetalFX makes one then).
 static BOOL fg_duck_encode_mtl4(id<MTL4CommandBuffer> cb, id<MTL4ArgumentTable> at, id<MTLBuffer> ubuf, size_t *uused,
-    id<MTLTexture> older, id<MTLTexture> newer, id<MTLTexture> mv, id<MTLTexture> dst, float sx, float sy, BOOL reset,
+    id<MTLTexture> older, id<MTLTexture> newer, id<MTLTexture> mv, const __strong id<MTLTexture> *made, const double *when, int n, float sx, float sy, BOOL reset,
     NSMutableArray *retain) API_AVAILABLE(macos(26.0))
 {
     if (fg_engine() != 2) return NO;
+    id<MTLTexture> dst = made[0]; // the others are made like it
     if (!fg_duck_ready() || !cb || !at || !ubuf || !older || !newer || !dst || reset
         || older.width != dst.width || older.height != dst.height || newer.width != dst.width || newer.height != dst.height
         || (dst.usage & MTLTextureUsageShaderWrite) == 0 || (fg_duck_flow_game() && (!mv || !isfinite(sx) || !isfinite(sy)))) {
@@ -168,25 +170,31 @@ static BOOL fg_duck_encode_mtl4(id<MTL4CommandBuffer> cb, id<MTL4ArgumentTable> 
     struct dk_flow flow = { (float)lw / (float)qw, 0, { sx, sy }, mv ? (float)lw / (float)mv.width : 1, mv ? (float)lh / (float)mv.height : 1 };
     float block_to_vision = (float)qw / (float)lw; // flow pixels -> 1/4-size pixels (MetalDuck's visionToBlockPixels with gain 1)
     struct dk_fuse fuse = { 1.0f, (float)lw / (float)qw };
-    struct dk_splat splat = { 0.5f, 1.0f, 25.0f, 0.7f, calm_from, calm_full, dscale, dscale };
-    struct dk_interp ip = { 0.5f, 1.0f, (float)W / (float)qw, 0.10f, calm_from, calm_full, dscale, dscale, 1.0f, 0.0f };
+    struct dk_splat splat[FG_MADE_MAX] = {{ 0.5f, 1.0f, 25.0f, 0.7f, calm_from, calm_full, dscale, dscale }};
+    struct dk_interp ip[FG_MADE_MAX] = {{ 0.5f, 1.0f, (float)W / (float)qw, 0.10f, calm_from, calm_full, dscale, dscale, 1.0f, 0.0f }};
     uint64_t a_coarse = mtl4_pres_push(ubuf, uused, &coarse, sizeof coarse, retain, NULL);
     uint64_t a_fine = mtl4_pres_push(ubuf, uused, &fine, sizeof fine, retain, NULL);
     uint64_t a_zero = mtl4_pres_push(ubuf, uused, &zero, sizeof zero, retain, NULL);
     uint64_t a_flow = mtl4_pres_push(ubuf, uused, &flow, sizeof flow, retain, NULL);
     uint64_t a_vis = mtl4_pres_push(ubuf, uused, &block_to_vision, sizeof block_to_vision, retain, NULL);
     uint64_t a_fuse = mtl4_pres_push(ubuf, uused, &fuse, sizeof fuse, retain, NULL);
-    uint64_t a_splat = mtl4_pres_push(ubuf, uused, &splat, sizeof splat, retain, NULL);
+    uint64_t a_splat[FG_MADE_MAX], a_ip[FG_MADE_MAX];
+    for (int k = 0; k < n; k++) {
+        splat[k] = splat[0]; ip[k] = ip[0];
+        splat[k].t = ip[k].t = (float)when[k];
+        a_splat[k] = mtl4_pres_push(ubuf, uused, &splat[k], sizeof splat[k], retain, NULL);
+        a_ip[k] = mtl4_pres_push(ubuf, uused, &ip[k], sizeof ip[k], retain, NULL);
+        if (!a_splat[k] || !a_ip[k]) return NO;
+    }
     float one = 1.0f;
     uint64_t a_one = mtl4_pres_push(ubuf, uused, &one, sizeof one, retain, NULL);
-    uint64_t a_ip = mtl4_pres_push(ubuf, uused, &ip, sizeof ip, retain, NULL);
-    if (!a_coarse || !a_fine || !a_zero || !a_flow || !a_vis || !a_fuse || !a_splat || !a_one || !a_ip) return NO;
+    if (!a_coarse || !a_fine || !a_zero || !a_flow || !a_vis || !a_fuse || !a_one) return NO;
 
     id<MTL4ComputeCommandEncoder> ce = fg_mvfg_begin(cb);
     if (!ce) return NO;
     if (fresh) { [ce fillBuffer:fg_duck_diff[0] range:NSMakeRange(0, 16) value:0]; [ce fillBuffer:fg_duck_diff[1] range:NSMakeRange(0, 16) value:0]; }
     [ce fillBuffer:diff range:NSMakeRange(0, 16) value:0];
-    [ce fillBuffer:fg_duck_sums range:NSMakeRange(0, lw * lh * 8) value:0];
+    if (n == 1) [ce fillBuffer:fg_duck_sums range:NSMakeRange(0, lw * lh * 8) value:0];
     [ce setArgumentTable:at];
     #define TX(i, t) [at setTexture:(t).gpuResourceID atIndex:(i)]
     #define BF(i, a) [at setAddress:(a) atIndex:(i)]
@@ -234,28 +242,36 @@ static BOOL fg_duck_encode_mtl4(id<MTL4CommandBuffer> cb, id<MTL4ArgumentTable> 
     TX(0, older); TX(1, newer); TX(2, T[DT_VF]); TX(3, T[DT_VB]); TX(4, T[DT_GF]); TX(5, T[DT_GB]); TX(6, T[DT_MASK]);
     TX(7, T[DT_UF]); TX(8, T[DT_UB]); fg_duck_threads(ce, DK_FUSE, lw, lh, 2);
     fg_duck_bar(ce);
-    BF(0, fg_duck_sums.gpuAddress); BF(1, a_splat); BF(2, diff.gpuAddress); BF(3, before.gpuAddress);
-    TX(0, older); TX(1, newer); TX(2, T[DT_UF]); TX(3, T[DT_UB]); fg_duck_threads(ce, DK_SPLAT, lw, lh, 2);
-    fg_duck_bar(ce);
-    BF(0, fg_duck_sums.gpuAddress); BF(1, a_one);
-    TX(0, T[DT_MOTION]); TX(1, T[DT_UF]); TX(2, T[DT_UB]); fg_duck_threads(ce, DK_RESOLVE, lw, lh, 1);
-    fg_duck_bar(ce);
-    // The frame: the splatted motion, and the block candidates where blocks move on their own.
-    BF(0, a_ip); BF(1, diff.gpuAddress); BF(2, before.gpuAddress);
-    TX(0, older); TX(1, newer); TX(2, T[DT_VF]); TX(3, T[DT_VB]); TX(4, dst); TX(5, T[DT_GF]); TX(6, T[DT_GB]); TX(7, T[DT_MASK]);
-    TX(8, T[DT_MOTION]); fg_duck_threads(ce, DK_INTERP, W, H, 1);
+    for (int k = 0; k < n; k++) {
+        if (n > 1) { // the sums start over for each moment, once the frame before has read them
+            [ce fillBuffer:fg_duck_sums range:NSMakeRange(0, lw * lh * 8) value:0];
+            fg_duck_bar(ce);
+        }
+        BF(0, fg_duck_sums.gpuAddress); BF(1, a_splat[k]); BF(2, diff.gpuAddress); BF(3, before.gpuAddress);
+        TX(0, older); TX(1, newer); TX(2, T[DT_UF]); TX(3, T[DT_UB]); fg_duck_threads(ce, DK_SPLAT, lw, lh, 2);
+        fg_duck_bar(ce);
+        BF(0, fg_duck_sums.gpuAddress); BF(1, a_one);
+        TX(0, T[DT_MOTION]); TX(1, T[DT_UF]); TX(2, T[DT_UB]); fg_duck_threads(ce, DK_RESOLVE, lw, lh, 1);
+        fg_duck_bar(ce);
+        // The frame: the splatted motion, and the block candidates where blocks move on their own.
+        BF(0, a_ip[k]); BF(1, diff.gpuAddress); BF(2, before.gpuAddress);
+        TX(0, older); TX(1, newer); TX(2, T[DT_VF]); TX(3, T[DT_VB]); TX(4, made[k]); TX(5, T[DT_GF]); TX(6, T[DT_GB]); TX(7, T[DT_MASK]);
+        TX(8, T[DT_MOTION]); fg_duck_threads(ce, DK_INTERP, W, H, 1);
+        if (k + 1 < n) fg_duck_bar(ce);
+    }
     #undef TX
     #undef BF
     fg_mvfg_end(ce);
     if (retain) {
         for (int i = 0; i < DT_N; i++) [retain addObject:T[i]];
         for (id o in @[fg_duck_sums, fg_duck_diff[0], fg_duck_diff[1], older, newer, dst]) [retain addObject:o];
+        for (int k = 1; k < n; k++) [retain addObject:made[k]];
         if (mv) [retain addObject:mv];
     }
     fg_duck_pairs++;
-    u64 n = atomic_fetch_add(&fg_duck_made, 1) + 1;
-    if (n == 1 || n % 1800 == 0)
+    u64 all = atomic_fetch_add(&fg_duck_made, (u64)n) + (u64)n;
+    if (all == (u64)n || all % 1800 < (u64)n)
         fprintf(stderr, "winmac_metal: frame generator MetalDuck: %llu frames made, %llu by MetalFX (first frames, resets) %lux%lu, flow %lux%lu\n",
-                n, atomic_load(&fg_duck_fallback), (unsigned long)W, (unsigned long)H, (unsigned long)lw, (unsigned long)lh);
+                all, atomic_load(&fg_duck_fallback), (unsigned long)W, (unsigned long)H, (unsigned long)lw, (unsigned long)lh);
     return YES;
 }

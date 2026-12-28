@@ -107,7 +107,7 @@ static void show(CAMetalLayer *layer, id<MTLRenderPipelineState> pipe, id<MTLTex
         assert(made && real);
         struct present_args a = {.texture = (u64)(uintptr_t)(__bridge void *)src, .frame = ++shown, .pq = 1};
         pthread_mutex_lock(&submit_lock);
-        assert(present_mtl4_body_impl(&a, real, made, real.texture, NO, (MTLViewport){0, 0, W, H, 0, 1}, pipe, now_ns(), 0, 0, 0));
+        assert(present_mtl4_body_impl(&a, real, made, -1, NO, real.texture, NO, (MTLViewport){0, 0, W, H, 0, 1}, pipe, now_ns(), 0, 0, 0));
         assert(a.ok);
     }
 }

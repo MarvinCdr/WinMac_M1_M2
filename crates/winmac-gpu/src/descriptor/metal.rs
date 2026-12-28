@@ -6152,6 +6152,8 @@ mod tests {
             // SAFETY: inside the entries.
             let (v, s) = unsafe { (views.entries.add(i).read(), samplers.entries.add(i.min(1000)).read()) };
             assert_ne!(v.view, 0, "view slot {i}: a null texture");
+            // `winmac_shader::emit::clean::SLOT_NULLS` counts on it.
+            assert_eq!(v.gpu, 0, "view slot {i}: the null buffer view's address");
             assert_ne!(s.gpu, 0, "sampler slot {i}: a sampler");
         }
     }

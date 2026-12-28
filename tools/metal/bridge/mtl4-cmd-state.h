@@ -152,9 +152,14 @@ static int mtl4_clamp_barrier_on(void)
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("WINMAC_MTL4_CLAMP_BARRIER");
-        on = (e && strcmp(e, "1") == 0) ? 1 : 0;
+        on = (e && strcmp(e, "1") == 0) ? 1 : (e && strcmp(e, "ab") == 0) ? 2 : 0;
     }
-    return on;
+    if (on < 2) return on;
+    // ab: a measurement; on and off by turns of 15 s, each named in the log.
+    static _Atomic u64 said;
+    u64 turn = now_ns() / 15000000000ull, was = atomic_exchange(&said, turn);
+    if (was != turn) fprintf(stderr, "winmac_metal: WINMAC_MTL4_CLAMP_BARRIER: turn %s\n", turn & 1 ? "with the barrier" : "with new encoders");
+    return (int)(turn & 1);
 }
 
 // WINMAC_MTL4_RT_SYNC (off unless set): the ray-structure commands (builds, refits, copies, compacted sizes) of the
@@ -217,9 +222,50 @@ static void mtl4_rt_m3_release(u64 v)
 // Submission scratch buffers kept resident past a split (M4_FLUSH_MID_CB), and the runs' GPU time since the last line.
 static _Atomic u64 mtl4_rt_m3_kept, mtl4_rt_m3_gpu_ns, mtl4_rt_m3_done, mtl4_rt_m3_said_ns;
 // What the runs held since the last line: bottom builds, bottom refits, top builds, top refits, copies/compactions, passes.
-static _Atomic u64 mtl4_rt_m3_k[7];      // [6]: barriers WINMAC_MTL4_RT_M3_LEAN left out
+static _Atomic u64 mtl4_rt_m3_k[8];      // [6]: barriers WINMAC_MTL4_RT_M3_LEAN left out; [7]: refits RT_M3_REFIT_EVERY left out
+// WINMAC_MTL4_RT_M3_REFIT_EVERY=<n> (opt-in, 2 to 8): what bends in place (people, swaying plants) is brought up to date in
+// the ray structures once in every n times it is asked for, and keeps its last shape in between. Told by the structure itself;
+// one that shares its place in the table with another is brought up to date more often, never less. Submit thread only.
+static BOOL mtl4_rt_m3_refit_skip(const void *what)
+{
+    static int every = -1;
+    static uintptr_t kept[4096]; // the structure, and in its low bits (it is aligned to 16) how often it was left out since
+    if (every < 0) {
+        const char *e = getenv("WINMAC_MTL4_RT_M3_REFIT_EVERY");
+        every = e ? atoi(e) : 1;
+        if (every < 1 || every > 8) every = 1;
+        if (every > 1) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3_REFIT_EVERY: what bends in the ray structures is brought up to date once in %d times\n", every);
+    }
+    if (every == 1) return NO;
+    uintptr_t *at = &kept[((uintptr_t)what >> 4) * 0x9E3779B97F4A7C15ull >> 52];
+    const BOOL skip = (*at & ~(uintptr_t)15) == (uintptr_t)what && (int)(*at & 15) + 1 < every;
+    *at = skip ? *at + 1 : (uintptr_t)what;
+    return skip;
+}
 // Log only: encoders the runs opened, commit-to-GPU-start waits (ns, summed), the longest run's GPU time (ns).
 static _Atomic u64 mtl4_rt_m3_encs, mtl4_rt_m3_wait_ns, mtl4_rt_m3_max_ns;
+// WINMAC_MTL4_RT_M3_SPLIT=1 (off unless set): the GPU works through the commands of one structure encoder, and through
+// the dispatches of a serial compute encoder, one after the other; encoders that do not wait for each other overlap.
+// So a run's bottom levels go into encoders of M3RT_SPLIT each that wait only for what came before the first of them (a
+// structure named twice, another kind of command or a full scratch buffer starts over), and the passes go into a
+// concurrent encoder with barriers where one reads or writes what another wrote, or writes what another read.
+// An M2 Pro, 107 structures of six geometries: refits 5.1 -> 2.4 ms, builds 38 -> 20 ms, the same hits.
+enum { M3RT_SPLIT = 8, M3RT_MATES = 32, M3RT_WRITES = 64, M3RT_READS = 64 };
+static id<MTLFence> mtl4_rt_m3_fences[2][M3RT_MATES];
+static int mtl4_rt_m3_split_on(void)
+{
+    static int v = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *e = getenv("WINMAC_MTL4_RT_M3_SPLIT");
+        int on = e && strcmp(e, "1") == 0;
+        for (int i = 0; on && i < 2 * M3RT_MATES; i++)
+            if (!(mtl4_rt_m3_fences[i / M3RT_MATES][i % M3RT_MATES] = [device newFence])) on = 0;
+        if (on) fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3_SPLIT=1: bottom levels that do not wait for each other are built side by side, %d an encoder\n", M3RT_SPLIT);
+        v = on;
+    });
+    return v;
+}
 static int mtl4_rt_m3_lean_on(void)
 {
     static int v = -1;
@@ -232,6 +278,7 @@ static int mtl4_rt_m3_lean_on(void)
 }
 static void mtl4_rt_m3_account(double start, double end, u64 commit_ns)
 {
+    gw_run(start, end);
     u64 n = atomic_fetch_add(&mtl4_rt_m3_done, 1) + 1;
     u64 ns = (end > start && end - start < 60.0) ? (u64)((end - start) * 1e9) : 0;
     u64 gs = start > 0 ? (u64)(start * 1e9) : 0;
@@ -243,13 +290,13 @@ static void mtl4_rt_m3_account(double start, double end, u64 commit_ns)
     if (now - said < 5000000000ull || !atomic_compare_exchange_strong(&mtl4_rt_m3_said_ns, &said, now)) return;
     atomic_fetch_sub(&mtl4_rt_m3_done, n);
     atomic_fetch_sub(&mtl4_rt_m3_gpu_ns, sum);
-    u64 k[7];
-    for (int i = 0; i < 7; i++) k[i] = atomic_exchange(&mtl4_rt_m3_k[i], 0);
+    u64 k[8];
+    for (int i = 0; i < 8; i++) k[i] = atomic_exchange(&mtl4_rt_m3_k[i], 0);
     fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3: %llu runs in %.1f s, %.1f ms of GPU (%.2f ms a run); scratch kept past a split %llu; "
-            "bottom built %llu refit %llu, top built %llu refit %llu, copies %llu, passes %llu (barriers left out %llu)\n",
+            "bottom built %llu refit %llu, top built %llu refit %llu, copies %llu, passes %llu (barriers left out %llu), refits left out %llu\n",
             n, (now - said) / 1e9, sum / 1e6, n ? sum / 1e6 / n : 0.0, (unsigned long long)atomic_load(&mtl4_rt_m3_kept),
             (unsigned long long)k[0], (unsigned long long)k[1], (unsigned long long)k[2], (unsigned long long)k[3],
-            (unsigned long long)k[4], (unsigned long long)k[5], (unsigned long long)k[6]);
+            (unsigned long long)k[4], (unsigned long long)k[5], (unsigned long long)k[6], (unsigned long long)k[7]);
     u64 encs = atomic_exchange(&mtl4_rt_m3_encs, 0), wait = atomic_exchange(&mtl4_rt_m3_wait_ns, 0), most = atomic_exchange(&mtl4_rt_m3_max_ns, 0);
     fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3 detail: encoders %llu (%.1f a run), commit to GPU start %.2f ms a run, longest run %.2f ms\n",
             (unsigned long long)encs, n ? (double)encs / n : 0.0, n ? wait / 1e6 / n : 0.0, most / 1e6);
@@ -449,7 +496,7 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
         return 0;
     }
 
-    int fatal = (code == (long)MTL4CommandQueueErrorAccessRevoked || iogpu == 4 || iogpu == 11);
+    int fatal = (code == (long)MTL4CommandQueueErrorAccessRevoked || iogpu == 4 || iogpu == 11 || iogpu == 14);
     int is_timeout = (code == (long)MTL4CommandQueueErrorTimeout || iogpu == 2 || iogpu == 3);
     int halt_now = fatal;
 
@@ -973,7 +1020,8 @@ static void mtl4_gt_release(id h) API_AVAILABLE(macos(26.0))
     os_unfair_lock_unlock(&gt4_pool_lock);
 }
 
-static void mtl4_gt_account_and_release(id h, const struct gt_rec *rec, int n) API_AVAILABLE(macos(26.0))
+// (`end`, `asks`: the submission's end and its indirect dispatches, for gpu-work.h.)
+static void mtl4_gt_account_and_release(id h, const struct gt_rec *rec, int n, double end, const struct gw_list *asks) API_AVAILABLE(macos(26.0))
 {
     if (!h) return;
     if (n > 0) {
@@ -981,6 +1029,7 @@ static void mtl4_gt_account_and_release(id h, const struct gt_rec *rec, int n) A
         NSData *data = [ch resolveCounterRange:NSMakeRange(0, (NSUInteger)(2 * n))];
         if (data && data.length >= (NSUInteger)(16 * n)) {
             gt_account_timestamps((const uint64_t *)data.bytes, rec, n, 1);
+            gw_account((const uint64_t *)data.bytes, rec, n, end, asks);
         }
     }
     mtl4_gt_release(h);

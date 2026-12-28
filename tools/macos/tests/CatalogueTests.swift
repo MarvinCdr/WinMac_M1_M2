@@ -16,6 +16,24 @@ struct CatalogueTests {
         everySwitchWorks(c)
         try choicesInTheGame(c)
         hdrAdvice(c)
+        // The ray card: complete brings the whole indoor sky fix, and the other two leave the rest of the settings alone.
+        var rays = Settings()
+        rays.choose(rays: .full)
+        precondition(rays.rayMode == .full && rays.environment["WINMAC_MTL4_RT_M3"] == "2")
+        for key in SettingsTab.rayFix { precondition(rays.values[key] != nil, "complete rays leaves out \(key)") }
+        rays.choose(rays: .enhanced)
+        precondition(rays.rayMode == .enhanced && rays.environment["WINMAC_RAYS_QUALITY"] == "75" && rays.environment["WINMAC_MTL4_RT_M3"] == "2")
+        rays.choose(rayQuality: 5)
+        precondition(rays.rayMode == .enhanced && rays.environment["WINMAC_RAYS_QUALITY"] == "5")
+        rays.choose(rays: .enhanced)
+        precondition(rays.rayQuality == 5, "choosing Enhanced again keeps its number")
+        precondition(Settings.rayLevels.allSatisfy { (5...100).contains($0.quality) && $0.quality % 5 == 0 })
+        rays.choose(rays: .full)
+        precondition(rays.rayMode == .full && rays.extra["WINMAC_RAYS_QUALITY"] == nil)
+        rays.choose(rays: .light)
+        precondition(rays.rayMode == .light && rays.environment["WINMAC_MTL4_RT_M3"] == nil && rays.hardwareRays)
+        rays.choose(rays: .off)
+        precondition(rays.rayMode == .off && !rays.hardwareRays)
         print("Catalogue: \(c.switches.count) switches, \(c.chips.chips.count) chips, settings tabs and goals passed")
     }
 

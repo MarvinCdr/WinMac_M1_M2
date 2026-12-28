@@ -705,7 +705,9 @@ static int native_lod_bias_on(void)
     if (v < 0) {
         if (@available(macOS 26.0, *)) {
             const char *e = getenv("WINMAC_METAL_NATIVE_LOD_BIAS");
-            v = (e && e[0]) ? (strcmp(e, "0") != 0) : (gpu_family >= 1010 ? 1 : 0);
+            // Metal exposes lodBias on macOS 26, but the sampler applies it only from Apple family 10.
+            // Keep the shader fallback on earlier GPUs even when native bias was requested.
+            v = gpu_family >= 1010 && (!e || !e[0] || strcmp(e, "0") != 0);
         } else {
             v = 0;
         }
@@ -723,8 +725,10 @@ static void mtl4_fg_project_release(void);
 static void mtl4_sync_to_m3(id<MTLCommandBuffer> m3_cb);
 static void mtl4_sync_from_m3(id<MTLCommandBuffer> m3_cb);
 struct present_args;
+static id<MTLTexture> fg_line_real(int *place);
+static void fg_line_give_back(int place);
 static BOOL present_mtl4_body(
-    struct present_args *a, id<CAMetalDrawable> drawable, id<CAMetalDrawable> drawable_interp,
+    struct present_args *a, id<CAMetalDrawable> drawable, id<CAMetalDrawable> drawable_interp, int line, BOOL line_make,
     id<MTLTexture> target, BOOL fit, MTLViewport viewport, id<MTLRenderPipelineState> pipeline,
     u64 start, u64 before_fg, u64 before_real, u64 real_ns);
 
@@ -773,7 +777,7 @@ static NTSTATUS init(void *p)
 #if WINMAC_HAVE_MFX_FG
             if (@available(macOS 26.0, *)) {
                 const char *opt = getenv("WINMAC_METALFX_FG_PROJECT");
-                fg_project_enabled = opt && !strcmp(opt, "1") && (gpu_family == 1007 || gpu_family == 1010);
+                fg_project_enabled = opt && !strcmp(opt, "1") && (gpu_family == 1007 || gpu_family == 1008 || gpu_family == 1010);
                 const char *scene_opt = getenv("WINMAC_METALFX_FG_SCENE");
                 fg_scene_enabled = fg_project_enabled && scene_opt && !strcmp(scene_opt, "1");
                 fg_ui_split_enabled = fg_ui_split_env(fg_project_enabled, getenv("WINMAC_METALFX_FG_UI_SPLIT"));
@@ -2449,16 +2453,18 @@ static NTSTATUS present(void *p)
                            || atomic_load_explicit(&fg_pass_ready, memory_order_acquire))
                        && atomic_load_explicit(&fg_prev_ready, memory_order_acquire));
         u64 before_fg = pace_on() ? now_ns() : 0;
-        id<CAMetalDrawable> drawable_interp = want_fg ? [layer nextDrawable] : nil;
+        int line = -1;
+        id<MTLTexture> line_real = replay_request(a->frame) ? nil : fg_line_real(&line); // MetalDuck's 3x and 4x (fg-line.h)
+        id<CAMetalDrawable> drawable_interp = want_fg && !line_real ? [layer nextDrawable] : nil;
         u64 before_real = before_fg && want_fg ? now_ns() : before_fg;
-        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        id<CAMetalDrawable> drawable = line_real ? nil : [layer nextDrawable];
         a->waited_ns = now_ns() - asked;
         u64 real_ns = asked + a->waited_ns - before_real;
         if (!drawable && drawable_interp && fg_drawable_fallback()) {
             drawable = drawable_interp;
             drawable_interp = nil;
         }
-        if (!drawable) {
+        if (!drawable && !line_real) {
             if (before_fg) pace_frame(a->frame, a->pipes_left, before_real-before_fg, real_ns, 0);
             if (fg_project_enabled || fg_ui_split_enabled || fg_pass_capture_enabled()) {
                 pthread_mutex_lock(&submit_lock);
@@ -2477,7 +2483,7 @@ static NTSTATUS present(void *p)
             a->cpu_ns = now_ns() - start;
             return 0;
         }
-        id<MTLTexture> target = drawable.texture;
+        id<MTLTexture> target = line_real ?: drawable.texture;
         BOOL fit = picture_fit_enabled();
         id<MTLTexture> picture = a->texture ? OBJ(a->texture) : nil;
         if (picture) atomic_store_explicit(&picture_size, (u64)picture.width << 32 | picture.height, memory_order_relaxed);
@@ -2505,10 +2511,16 @@ static NTSTATUS present(void *p)
         pthread_mutex_lock(&submit_lock);
         if (mtl4_cmd_active() && mtl4_fx_enabled()
             && !replay_request(a->frame) && !frame_levels_on()) {
-            if (present_mtl4_body(a, drawable, drawable_interp, target, fit, viewport,
+            if (present_mtl4_body(a, drawable, drawable_interp, line, line_real && want_fg, target, fit, viewport,
                                   pipeline, start, before_fg, before_real, real_ns)) {
                 return 0;
             }
+        }
+        if (line_real) { // the Metal 4 present did not take it, and there is no drawable for the other one
+            fg_line_give_back(line);
+            pthread_mutex_unlock(&submit_lock);
+            a->cpu_ns = now_ns() - start;
+            return 0;
         }
         id<MTLTexture> src = a->texture ? OBJ(a->texture) : nil;
         int filter = pipeline ? present_filter() : 0;
@@ -4095,9 +4107,11 @@ static NTSTATUS make_graphics(void *p)
 {
     struct graphics_args *a = p;
     only_cached = (a->kind & ONLY_CACHED) != 0;
-    not_cached = keep_bounds = 0;
+    not_cached = 0;
+    // WINMAC_METAL_BOUNDS_FOR names render programs too: every stage of this pipeline keeps its bounds checks.
+    keep_bounds = (a->kind & KEEP_BOUNDS) != 0;
     int wire = (a->kind & WIRE_OVERLAY) != 0;
-    a->kind &= ~(ONLY_CACHED | WIRE_OVERLAY);
+    a->kind &= ~(ONLY_CACHED | WIRE_OVERLAY | KEEP_BOUNDS);
     @autoreleasepool {
         u64 t = now_ns();
         NSString *json = nil;
@@ -6234,6 +6248,8 @@ static struct {
     struct { uint32_t w, h; u64 passes, draws; double ms; } sz[12];
     // Compute encoders summed by their first pipeline: encoders, dispatches, those with more than one pipeline, ms.
     struct { u64 pipe, enc, calls, mixed; double ms; uint32_t gx, gy, gz, tx, ty, tz; } pp[2048];
+    // Render passes summed by size and first pipeline: indirect records, colour targets, those loaded, the tile's width.
+    struct { u64 pipe, passes, draws, records, pipes; double ms, most; uint32_t w, h, colours, loads, tile; } rp[512];
 } gt;
 static void gt_account_timestamps(const uint64_t *t, const struct gt_rec *rec, int n, int raw_ticks)
 {
@@ -6304,6 +6320,12 @@ static void gt_account_timestamps(const uint64_t *t, const struct gt_rec *rec, i
                 for (int j = 0; j < 12; j++) if (gt.sz[j].passes && gt.sz[j].w == rec[i].w && gt.sz[j].h == rec[i].h) { b = j; break; }
                 if (b < 0) for (int j = 0; j < 12; j++) if (!gt.sz[j].passes) { b = j; gt.sz[j].w = rec[i].w; gt.sz[j].h = rec[i].h; break; }
                 if (b >= 0) { gt.sz[b].passes++; gt.sz[b].draws += rec[i].calls; gt.sz[b].ms += ms; }
+                for (int j = 0; j < 512; j++) {
+                    if (gt.rp[j].passes && (gt.rp[j].pipe != rec[i].pipe || gt.rp[j].w != rec[i].w || gt.rp[j].h != rec[i].h || gt.rp[j].colours != rec[i].gx)) continue;
+                    gt.rp[j].pipe = rec[i].pipe; gt.rp[j].w = rec[i].w; gt.rp[j].h = rec[i].h; gt.rp[j].colours = rec[i].gx; gt.rp[j].loads = rec[i].gy; gt.rp[j].tile = rec[i].gz;
+                    gt.rp[j].passes++; gt.rp[j].draws += rec[i].calls; gt.rp[j].records += rec[i].tx; gt.rp[j].pipes += rec[i].pipes; gt.rp[j].ms += ms; if (ms > gt.rp[j].most) gt.rp[j].most = ms;
+                    break;
+                }
             }
             if (k == 0 && rec[i].pipe) {
                 int b = -1;
@@ -6359,6 +6381,16 @@ static void gt_account_timestamps(const uint64_t *t, const struct gt_rec *rec, i
                 gt.pp[best].ms = 0;
             }
         }
+        for (int shown = 0; gt.last_ns && shown < 24; shown++) {
+            int best = 0;
+            for (int j = 1; j < 512; j++) if (gt.rp[j].ms > gt.rp[best].ms) best = j;
+            if (gt.rp[best].ms <= 0) break;
+            fprintf(stderr, "winmac_metal:   pass by first pipeline %#llx %ux%u: %.1f ms in %llu passes (longest %.2f), %llu draws, %llu indirect records, %llu pipelines, %u colours (%u loaded), tile %u\n",
+                    gt.rp[best].pipe, gt.rp[best].w, gt.rp[best].h, gt.rp[best].ms, gt.rp[best].passes, gt.rp[best].most, gt.rp[best].draws, gt.rp[best].records, gt.rp[best].pipes,
+                    gt.rp[best].colours, gt.rp[best].loads, gt.rp[best].tile);
+            gt.rp[best].ms = 0;
+        }
+        memset(gt.rp, 0, sizeof gt.rp);
         memset(gt.pp, 0, sizeof gt.pp);
         memset(gt.sz, 0, sizeof gt.sz);
         memset(gt.ms, 0, sizeof gt.ms); memset(gt.enc, 0, sizeof gt.enc); memset(gt.calls, 0, sizeof gt.calls);
@@ -6416,6 +6448,7 @@ static inline void bind_compute_args(id<MTLComputeCommandEncoder> encoder, const
 #include "pass-merge.h"
 #include "twin-join.h"
 #include "raster-diff.h"
+#include "gpu-work.h"
 #include "mtl4-cmd-state.h"
 #include "mtl4-fx.h"
 #include "mtl4-cmd-submit.h"
@@ -9171,215 +9204,8 @@ static NTSTATUS wait_serial(void *p)
     return 0;
 }
 
-// Private texture heap pools: separate long-lived render/depth targets (64 MiB
-// heaps) from streamed CPU-fed textures (32 MiB heaps) so transient loading
-// textures never pin render-target heaps and empty heaps reclaim cleanly.
 #include "tex-census.h"
-// Smaller texture heaps fragment less: a heap goes back to the system once its
-// last texture dies, so 16 MiB heaps empty out far more often than 64 MiB ones.
-// WINMAC_METAL_TEX_HEAP_MB overrides (default 16).
-static NSUInteger tex_heap_bytes(void)
-{
-    static NSUInteger v;
-    if (!v) { const char *e = getenv("WINMAC_METAL_TEX_HEAP_MB"); int mb = e ? atoi(e) : 16; v = (NSUInteger)(mb < 4 ? 4 : mb > 64 ? 64 : mb) << 20; }
-    return v;
-}
-static const NSUInteger RT_HEAP_BYTES = 64ull << 20;
-static const NSUInteger TEX_HEAP_MAX_ALLOC = 64ull << 20;
-
-#include "heap-prune.h"
-
-// WINMAC_METAL_TEX_HEAP_CACHE (default off; "1" enables): 512-slot 2-way cache
-// of per-heap `maxAvailableSizeWithAlignment:` upper bounds, invalidated by
-// `tex_heap_free_gen` when any heap-backed texture is released or pruned, plus
-// unlocked new-heap creation.
-static int tex_heap_cache_on(void)
-{
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("WINMAC_METAL_TEX_HEAP_CACHE");
-        v = (e && strcmp(e, "1") == 0) ? 1 : 0;
-    }
-    return v;
-}
-
-#define TEX_HINT_SLOTS 512u
-struct tex_heap_hint {
-    uintptr_t heap_ptr;
-    NSUInteger align;
-    u64 free_gen;
-    NSUInteger max_avail;
-};
-static struct tex_heap_hint tex_hints[TEX_HINT_SLOTS];
-
-static inline NSUInteger tex_hint_idx(uintptr_t heap_ptr, NSUInteger align)
-{
-    return ((NSUInteger)(heap_ptr >> 6) ^ (NSUInteger)(heap_ptr >> 15) ^ (align * 2654435761u)) & (TEX_HINT_SLOTS - 1u);
-}
-
-static inline int tex_hint_skip_locked(uintptr_t heap_ptr, NSUInteger align, u64 cur_gen, NSUInteger need_size)
-{
-    NSUInteger idx = tex_hint_idx(heap_ptr, align);
-    for (NSUInteger w = 0; w < 2; w++) {
-        struct tex_heap_hint *e = &tex_hints[idx ^ w];
-        if (e->heap_ptr == heap_ptr && e->align == align && e->free_gen == cur_gen) {
-            return e->max_avail < need_size;
-        }
-    }
-    return 0;
-}
-
-static inline void tex_hint_record_locked(uintptr_t heap_ptr, NSUInteger align, u64 cur_gen, NSUInteger avail)
-{
-    NSUInteger idx = tex_hint_idx(heap_ptr, align);
-    struct tex_heap_hint *a = &tex_hints[idx];
-    struct tex_heap_hint *b = &tex_hints[idx ^ 1u];
-    struct tex_heap_hint *dst;
-    if (a->heap_ptr == heap_ptr && a->align == align) {
-        dst = a;
-    } else if (b->heap_ptr == heap_ptr && b->align == align) {
-        dst = b;
-    } else if (a->free_gen != cur_gen) {
-        dst = a;
-    } else if (b->free_gen != cur_gen) {
-        dst = b;
-    } else {
-        dst = a;
-    }
-    dst->heap_ptr = heap_ptr;
-    dst->align = align;
-    dst->free_gen = cur_gen;
-    dst->max_avail = avail;
-}
-
-static inline void tex_hint_invalidate_locked(uintptr_t heap_ptr, NSUInteger align)
-{
-    NSUInteger idx = tex_hint_idx(heap_ptr, align);
-    for (NSUInteger w = 0; w < 2; w++) {
-        struct tex_heap_hint *e = &tex_hints[idx ^ w];
-        if (e->heap_ptr == heap_ptr && e->align == align) {
-            e->free_gen = 0;
-        }
-    }
-}
-
-static id<MTLTexture> alloc_private_texture(MTLTextureDescriptor *d)
-{
-    MTLSizeAndAlign sa = [device heapTextureSizeAndAlignWithDescriptor:d];
-    if (sa.size == 0 || sa.size > TEX_HEAP_MAX_ALLOC) return nil;
-    int is_rt = (d.usage & MTLTextureUsageRenderTarget) != 0;
-    int use_cache = tex_heap_cache_on();
-    os_unfair_lock_lock(&tex_heap_lock);
-    if (!tex_heaps) tex_heaps = [NSMutableArray new];
-    if (!rt_heaps) rt_heaps = [NSMutableArray new];
-    NSMutableArray<id<MTLHeap>> *pool = is_rt ? rt_heaps : tex_heaps;
-    NSUInteger heap_bytes = is_rt ? RT_HEAP_BYTES : tex_heap_bytes();
-    id<MTLTexture> t = nil;
-    NSUInteger count = pool.count;
-    u64 cur_gen = use_cache ? atomic_load_explicit(&tex_heap_free_gen, memory_order_acquire) : 0;
-    // First-fit from oldest heap so long-lived textures pack into early heaps
-    // and newer heaps empty out cleanly after loading bursts.
-    for (NSUInteger k = 0; k < count; k++) {
-        id<MTLHeap> h = pool[k];
-        uintptr_t hp = (uintptr_t)(__bridge void *)h;
-        if (use_cache && tex_hint_skip_locked(hp, sa.align, cur_gen, sa.size)) {
-            continue;
-        }
-        NSUInteger avail = [h maxAvailableSizeWithAlignment:sa.align];
-        if (avail >= sa.size) {
-            t = [h newTextureWithDescriptor:d];
-            if (t) {
-                if (use_cache) tex_hint_invalidate_locked(hp, sa.align);
-                break;
-            }
-            if (use_cache) tex_hint_record_locked(hp, sa.align, cur_gen, sa.size - 1);
-        } else if (use_cache) {
-            tex_hint_record_locked(hp, sa.align, cur_gen, avail);
-        }
-    }
-    if (t) {
-        os_unfair_lock_unlock(&tex_heap_lock);
-        return t;
-    }
-    { NSUInteger kp[3]; keep_heaps(kp); prune_heap_pool_locked(pool, is_rt ? kp[1] : kp[0]); }
-    NSUInteger new_size = sa.size > heap_bytes ? sa.size : heap_bytes;
-    if (!use_cache) {
-        MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
-        hd.type = MTLHeapTypeAutomatic;
-        hd.storageMode = MTLStorageModePrivate;
-        hd.cpuCacheMode = MTLCPUCacheModeDefaultCache;
-        hd.hazardTrackingMode = MTLHazardTrackingModeUntracked;
-        hd.size = new_size;
-        id<MTLHeap> h = [device newHeapWithDescriptor:hd];
-        if (h) {
-            make_resident(h);
-            [pool addObject:h];
-            t = [h newTextureWithDescriptor:d];
-        }
-        os_unfair_lock_unlock(&tex_heap_lock);
-        return t;
-    }
-    os_unfair_lock_unlock(&tex_heap_lock);
-
-    // Allocate the new Metal heap and make it resident outside `tex_heap_lock`
-    // so concurrent texture allocations on other threads do not stall.
-    MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
-    hd.type = MTLHeapTypeAutomatic;
-    hd.storageMode = MTLStorageModePrivate;
-    hd.cpuCacheMode = MTLCPUCacheModeDefaultCache;
-    hd.hazardTrackingMode = MTLHazardTrackingModeUntracked;
-    hd.size = new_size;
-    id<MTLHeap> h = [device newHeapWithDescriptor:hd];
-    if (h) {
-        make_resident(h);
-        t = [h newTextureWithDescriptor:d];
-        os_unfair_lock_lock(&tex_heap_lock);
-        [pool addObject:h];
-        os_unfair_lock_unlock(&tex_heap_lock);
-    }
-    return t;
-}
-
-// 20: the device's memory, asked once a frame by the governor (WINMAC_METAL_GOVERNOR=1, winmac-gpu
-// metal/governor.rs): what is allocated now and the working set macOS recommends. `target` (in) is what the caller
-// aims to stay under, 0 for none: above it the empty heaps of every pool are given back here and at every release.
-// With `detail` set the pools' sizes and what is used of them are counted too (a walk of every heap: the caller
-// asks for it once a minute), and `resident` is the residency set's allocated size: what of `allocated` is outside it
-// (wrapped title memory nothing has used yet, and what the set leaves out) is said in the governor's line and still
-// counted as use. `pruned` is the bytes of empty heaps given back since the start.
-struct memory_args { u64 target, detail, allocated, working_set, pruned, tex, tex_used, rt, rt_used, buf, buf_used, resident; };
-static void pool_bytes_locked(NSMutableArray<id<MTLHeap>> *pool, u64 *size, u64 *used)
-{
-    u64 t = 0, u = 0;
-    for (id<MTLHeap> h in pool) { t += h.size; u += h.usedSize; }
-    *size = t;
-    *used = u;
-}
-static NTSTATUS memory(void *p)
-{
-    struct memory_args *a = p;
-    @autoreleasepool {
-        if (!device) return 0;
-        atomic_store(&governor_target, a->target);
-        a->allocated = device.currentAllocatedSize;
-        a->working_set = device.recommendedMaxWorkingSetSize;
-        if (a->target && a->allocated > a->target) prune_empty_tex_heaps();
-        a->pruned = atomic_load(&pruned_bytes);
-        if (a->detail) {
-            os_unfair_lock_lock(&tex_heap_lock);
-            pool_bytes_locked(tex_heaps, &a->tex, &a->tex_used);
-            pool_bytes_locked(rt_heaps, &a->rt, &a->rt_used);
-            os_unfair_lock_unlock(&tex_heap_lock);
-            os_unfair_lock_lock(&buf_heap_lock);
-            pool_bytes_locked(buf_heaps, &a->buf, &a->buf_used);
-            os_unfair_lock_unlock(&buf_heap_lock);
-            os_unfair_lock_lock(&residency_lock);
-            a->resident = residency.allocatedSize;
-            os_unfair_lock_unlock(&residency_lock);
-        }
-    }
-    return 0;
-}
+#include "heap-pools.h"
 
 // 21: the title's alias pool as a placement heap (WINMAC_METAL_ALIAS_SHARE=1, winmac-gpu metal/poolheap.rs). By `op`:
 // 0: the size and alignment a private texture of the description takes in a heap (`size`, `align` out; size 0: not
@@ -9884,9 +9710,10 @@ static NTSTATUS set_thread_qos(void *p)
 //         structure's bytes, its build's scratch and a refit's scratch. `ok` 0 on a device with no ray tracing.
 //   op 1: a structure of `size` bytes, of its own (in no heap) and resident: `handle` and its `resource_id`, which an
 //         indirect instance or a shader's header names it by. It is released by entry 5 like any handle.
-//   op 2 (WINMAC_METAL_RT_WORLD): the bottom level one description says, sized by op 0, built into the structure `handle` on a
-//         Metal 3 queue of its own, and waited for: called on a thread of the layer's that does nothing else. Its GPU time in
-//         `size`, microseconds; `ok` 0 where it failed. The caller holds what it reads until the call is back.
+//   op 2 (WINMAC_METAL_RT_WORLD): the bottom level one description says, sized by op 0, built and compacted on a Metal 3 queue
+//         of its own, and waited for: called on a thread of the layer's that does nothing else. `handle` and `resource_id` as
+//         op 1's, its bytes in `size`, its GPU time in `count`, microseconds; `ok` 0 where it failed. The caller holds what it
+//         reads until the call is back.
 struct rt_desc { u64 top, count, geometries, usage, size, scratch, refit_scratch; };
 struct structure_args { u64 op, count, descs, size, ok, handle, resource_id; };
 static NTSTATUS structure(void *p)
@@ -9908,13 +9735,16 @@ static NTSTATUS structure(void *p)
             }
             a->ok = 1;
         } else if (a->op == 1 && a->size) {
-            id<MTLAccelerationStructure> made = [device newAccelerationStructureWithSize:a->size];
-            if (!made) return 0;
-            make_resident(made);
+            id<MTLAccelerationStructure> made = alloc_private_as(a->size);
+            if (!made) {
+                made = [device newAccelerationStructureWithSize:a->size];
+                if (!made) return 0;
+                make_resident(made);
+            }
             a->resource_id = made.gpuResourceID._impl;
             a->handle = hand_out(made);
             a->ok = 1;
-        } else if (a->op == 2 && a->handle && a->descs) {
+        } else if (a->op == 2 && a->descs) {
             static id<MTLCommandQueue> apart;       // (one caller at a time)
             const struct rt_desc *d = (const struct rt_desc *)(uintptr_t)a->descs;
             if (!apart) {
@@ -9922,21 +9752,37 @@ static NTSTATUS structure(void *p)
                 apart.label = @"winmac merged world";
                 if (apart && residency && !detach_on()) [apart addResidencySet:residency];
             }
+            id<MTLAccelerationStructure> built = [device newAccelerationStructureWithSize:d->size], made = nil;
             id<MTLBuffer> room = [device newBufferWithLength:d->scratch + 256 options:MTLResourceStorageModePrivate];
-            id<MTLCommandBuffer> cb = [apart commandBuffer];
-            id<MTLAccelerationStructureCommandEncoder> enc = room ? [cb accelerationStructureCommandEncoder] : nil;
-            if (!enc) return 0;
-            [enc useResource:OBJ(a->handle) usage:MTLResourceUsageWrite];
-            [enc buildAccelerationStructure:OBJ(a->handle) descriptor:rt_bottom((const u64 *)(uintptr_t)d->geometries, d->count, d->usage, 0)
-                scratchBuffer:room scratchBufferOffset:0];
-            [enc endEncoding];
-            [cb commit];
-            [cb waitUntilCompleted];
-            if (cb.status != MTLCommandBufferStatusCompleted) {
-                fprintf(stderr, "winmac_metal: WINMAC_METAL_RT_WORLD: a merged world's build failed: %s\n", cb.error.description.UTF8String ?: "?");
-                return 0;
+            id<MTLBuffer> least = [device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+            if (!built || !room || !least) return 0;
+            double seconds = 0;
+            for (int step = 0; step < 2; step++) {  // the build, then its compacted copy
+                if (step == 1 && !(made = [device newAccelerationStructureWithSize:*(const uint32_t *)least.contents])) return 0;
+                id<MTLCommandBuffer> cb = [apart commandBuffer];
+                id<MTLAccelerationStructureCommandEncoder> enc = [cb accelerationStructureCommandEncoder];
+                if (!enc) return 0;
+                if (step == 0) {
+                    [enc buildAccelerationStructure:built descriptor:rt_bottom((const u64 *)(uintptr_t)d->geometries, d->count, d->usage, 0)
+                        scratchBuffer:room scratchBufferOffset:0];
+                    [enc writeCompactedAccelerationStructureSize:built toBuffer:least offset:0];
+                } else {
+                    [enc copyAndCompactAccelerationStructure:built toAccelerationStructure:made];
+                }
+                [enc endEncoding];
+                [cb commit];
+                [cb waitUntilCompleted];
+                if (cb.status != MTLCommandBufferStatusCompleted) {
+                    fprintf(stderr, "winmac_metal: WINMAC_METAL_RT_WORLD: a merged world's %s failed: %s\n", step ? "copy" : "build", cb.error.description.UTF8String ?: "?");
+                    return 0;
+                }
+                seconds += cb.GPUEndTime - cb.GPUStartTime;
             }
-            a->size = (u64)((cb.GPUEndTime - cb.GPUStartTime) * 1e6);
+            make_resident(made);
+            a->resource_id = made.gpuResourceID._impl;
+            a->handle = hand_out(made);
+            a->size = *(const uint32_t *)least.contents;
+            a->count = (u64)(seconds * 1e6);
             a->ok = 1;
         }
     }

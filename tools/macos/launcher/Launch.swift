@@ -68,6 +68,10 @@ let display = [
            "A shadow that moves with the camera (the car's own): its edge is taken from where the two frames agree better. Stronger also catches faint shadows."),
     Option("METALFX_FG_ZVD_RIM", "ZverDVD: picture edge line", "1:Remove|0:As made", "Removes a thin bright line along the picture's sides and bottom when driving ahead."),
     // m2pro: MetalDuck generator's own settings (fg-duck.h).
+    Option("METALFX_FG_DUCK_MULT", "MetalDuck: frames shown", "2:2x (one made frame)|3:3x (two)|4:4x (three)",
+           "How many pictures are shown for each real one. The motion is searched once for all of them, so each further frame costs less than the first. More of them look smoother, not faster: the controls answer at the real frame rate.", def: "2x (one made frame)"),
+    Option("METALFX_FG_DUCK_TEXT", "MetalDuck: whole text", "1:On|0:Off",
+           "Letters, the map and other things that stand still on screen are kept whole in the made frames. They would be moved a little with the world behind them otherwise.", def: "Off"),
     Option("METALFX_FG_DUCK_GUARD", "MetalDuck: artifact guard", "balanced:Balanced|soft:Soft (for ~13 fps)|strong:Strong|off:Off",
            "When the two frames cannot be matched well (fast action), the made frame leans toward the nearer real one instead of tearing. Balanced starts at 0.3% of the picture unmatched, Strong at 0.1%, Soft at 2% (MetalDuck's steps were set for video; a game at low fps passes them on nearly every frame, so it looks less smooth). Off: always made, smoothest, tears in fast turns.", def: "Balanced"),
     Option("METALFX_FG_DUCK_FLOW", "MetalDuck: motion from", "picture:The pictures (like MetalDuck)|game:Game motion + pictures",
@@ -164,12 +168,16 @@ let advancedGraphics = [
 ]
 // Local add-on: the Rays tab. Ray-structure switches of WinMac and ours, for Hardware rays.
 let rayOptions = [
-    Option("MTL4_RT_M3", "Ray structures on the Metal 3 queue (M1/M2 indoor sky fix)", "2:On, batched|1:On|0:Off",
+    Option("MTL4_RT_M3", "Indoor sky fix (M1 and M2)", "2:On, batched|1:On|0:Off",
            "Hardware rays on the Metal 4 queue, Macs without hardware ray tracing (M1, M2). Metal 4 cannot build ray structures where rays are emulated in software (Apple's validation says so on an M2 Pro): the builds silently did nothing and rooms saw the sky by day. With this the builds run on the Metal 3 queue and the rest stays on Metal 4. Test: a room by day; the log line 'size slots let go with a size N' should show N above 0. 'On, batched' also moves the layer's position copies between structure commands, so consecutive calls make one trip between the queues. Real structures make rays cost real GPU time: expect the Metal 3 queue's picture at a few ms less than the Metal 3 queue, not the old Metal 4 speed.", def: "Off"),
     Option("MTL4_RT_M3_LEAN", "Indoor sky fix: fewer barriers", "1:On|0:Off",
            "With the indoor sky fix: a barrier between the fix's small passes only where one reads what another writes. M2 Pro: about 75% of those barriers left out, ray-structure GPU time per run 6.5-10 → 5-6 ms, same picture, no faults.", def: "Off"),
+    Option("MTL4_RT_M3_SPLIT", "Indoor sky fix: structures side by side", "1:On|0:Off",
+           "With the indoor sky fix: the ray structures that do not wait for each other are prepared at the same time instead of one after the other. Same rays, same picture. In play on an M2 Pro, structure work took about 38% less GPU time while moving fast, and the same standing still.", def: "Off"),
+    Option("MTL4_CLAMP_BARRIER", "Fewer cuts in GPU work", "1:On|0:Off",
+           "A light wait instead of a new block of work where the engine checks the size of indirect tasks. M2 Pro: no gain seen standing still, and one player saw reflections move oddly while turning the camera in a session with it (cause not confirmed). Off is the safe choice.", def: "Off"),
     Option("METAL_RT_WORLD", "Merged world", "1:On|0:Off",
-           "The largest standing objects are traced as one structure, built in the background and renewed as you move; moving objects stay on their own. For the bounced-light rays and most of the transparent ones. Same rays, same reach. Bench on two real scenes (M2 Pro): those rays took 33-70% less time while at most 5% of the objects were new. Translates the ray shaders again the first time. Needs the positions pool (on by default). Not measured in play yet.", def: "Off"),
+           "The largest standing objects are traced as one structure, built in the background and renewed as you move; moving objects stay on their own. For the bounced-light rays and most of the transparent ones. Same rays, same reach. Faster in a bench, but in play on an M2 Pro it gave no gain in four sessions. Translates the ray shaders again the first time. Needs the positions pool (on by default).", def: "Off"),
     Option("METAL_RT_GOOD_BUILD", "Ray structures built for tracing", "1:Static geometry|2:All, until it first moves|0:Off",
            "Ray structures get Metal's full-quality build, so each ray walks less to find the same hit. On two real scenes of the game (M2 Pro) rays were only 3-10% faster, and builds took about 7 times longer: not worth it while driving. Same picture. Overrides fast-built structures.", def: "Off"),
     Option("METAL_RT_FAST_BUILD", "Fast-built ray structures", "1:On|0:Off",

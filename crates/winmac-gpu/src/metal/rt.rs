@@ -50,6 +50,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 mod world;
+mod rt_top;
+mod rt_stream;
+mod rt_copy;
 
 use super::bridge::RtDesc;
 use super::stream::{RT_BOTTOM_HEAD, RT_GEOMETRY, RT_POSITIONS_HEAD, RT_REFIT, RtGeometry, RtPass};
@@ -93,17 +96,20 @@ pub(crate) struct Object {
 
 impl Object {
     fn new(m: &Metal, size: u64) -> Option<Arc<Object>> {
-        let made = m.structure(size)?;
+        Some(Object::of(m.structure(size)?, size))
+    }
+
+    fn of(made: super::Object, size: u64) -> Arc<Object> {
         BYTES.fetch_add(size, Ordering::Relaxed);
         LIVE.fetch_add(1, Ordering::Relaxed);
         count(C_MADE, 1);
-        Some(Arc::new(Object {
+        Arc::new(Object {
             handle: made.handle,
             id: made.resource_id,
             size,
             submitted: std::sync::atomic::AtomicBool::new(false),
             mutated_epoch: AtomicU64::new(next_blas_epoch()),
-        }))
+        })
     }
 
     #[inline]
@@ -260,6 +266,8 @@ pub(crate) struct Range {
     /// Its bottom level was built again into the same Metal object since: a top level built
     /// before then still names this copy, and traces the object's new triangles.
     stale: std::sync::atomic::AtomicBool,
+    /// The frame its triangles are written in.
+    born: u64,
     /// The box of its triangles, once [`world`] has read them.
     bounds: OnceLock<Option<[f32; 6]>>,
 }
@@ -411,7 +419,7 @@ fn write_copy(pool: &Pool, stream: &mut Stream, p: &Placed, unmapped: Handle) ->
             at
         }
     };
-    let range = Arc::new(Range { at, len, triangles: p.triangles, stale: std::sync::atomic::AtomicBool::new(false), bounds: OnceLock::new() });
+    let range = Arc::new(Range { at, len, triangles: p.triangles, stale: std::sync::atomic::AtomicBool::new(false), born: crate::frame::current(), bounds: OnceLock::new() });
     let mut head = Vec::with_capacity(geometries as usize + 2);
     head.push(geometries as u32);
     let mut first = 0u64;
@@ -524,7 +532,8 @@ pub(crate) enum Kept {
 }
 
 /// The Metal structures by name: the title address the console's structure is built at.
-static MAP: RwLock<BTreeMap<u64, Arc<Built>>> = RwLock::new(BTreeMap::new());
+// mac (`WINMAC_METAL_RT_STREAM_OPT`): the tree stays for ranges; lookups take its hash mirror when the switch is on.
+static MAP: RwLock<rt_stream::RtMap<Arc<Built>>> = RwLock::new(rt_stream::RtMap::new());
 /// Bumped on every mutation to [`MAP`] so per-thread lookup caches invalidate without locking.
 static MAP_GEN: AtomicU64 = AtomicU64::new(1);
 /// Bumped only when a top-level (`Built::top`) entry in [`MAP`] changes.
@@ -589,11 +598,11 @@ thread_local! {
     static LIVE_CACHE: RefCell<LiveCache> = RefCell::new(LiveCache::new());
 }
 
-fn map() -> std::sync::RwLockWriteGuard<'static, BTreeMap<u64, Arc<Built>>> {
+fn map() -> std::sync::RwLockWriteGuard<'static, rt_stream::RtMap<Arc<Built>>> {
     MAP.write().unwrap_or_else(|e| e.into_inner())
 }
 
-fn map_read() -> std::sync::RwLockReadGuard<'static, BTreeMap<u64, Arc<Built>>> {
+fn map_read() -> std::sync::RwLockReadGuard<'static, rt_stream::RtMap<Arc<Built>>> {
     MAP.read().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -702,7 +711,7 @@ pub(crate) fn block(at: u64, size: u64) {
 fn end_range(from: u64, to: u64) -> u64 {
     let gone: Vec<Arc<Built>> = {
         let mut m = map();
-        let names: Vec<u64> = m.range(from..to).map(|(&a, _)| a).collect();
+        let names: Vec<u64> = m.range_keys(from, to);
         let removed: Vec<Arc<Built>> = names.into_iter().filter_map(|a| m.remove(&a)).collect();
         if !removed.is_empty() {
             MAP_GEN.fetch_add(1, Ordering::Release);
@@ -1318,6 +1327,14 @@ static SLOTS_SEEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 impl SizeSlot {
     fn take() -> Option<Arc<SizeSlot>> {
         let s = sizes()?;
+        // mac (`WINMAC_RT_COPY_SAFE`): slots whose frames have run go back to the free ones first.
+        if rt_copy::on() {
+            let ready = rt_copy::take_ready(super::memory::finished_frame());
+            let mut free = s.free.lock().unwrap_or_else(|e| e.into_inner());
+            for at in ready {
+                free.give(at, slot_bytes());
+            }
+        }
         let at = s.free.lock().unwrap_or_else(|e| e.into_inner()).take(slot_bytes())?;
         // SAFETY: the slot's own dword; no build writes it until this one's is recorded.
         unsafe { s.buffer.at.add(at as usize).cast::<u32>().write_volatile(0) };
@@ -1334,7 +1351,10 @@ impl SizeSlot {
 impl Drop for SizeSlot {
     fn drop(&mut self) {
         SLOTS_SEEN[usize::from(self.read() == 0)].fetch_add(1, Ordering::Relaxed);
-        if let Some(s) = sizes() {
+        // mac (`WINMAC_RT_COPY_SAFE`): rest the slot, as the positions' ranges rest; off: give it back at once.
+        if rt_copy::on() && rests() && !cfg!(test) {
+            rt_copy::rest(crate::frame::current(), self.0);
+        } else if let Some(s) = sizes() {
             s.free.lock().unwrap_or_else(|e| e.into_inner()).give(self.0, slot_bytes());
         }
     }
@@ -1351,7 +1371,14 @@ pub(crate) fn copy_into(m: &Metal, stream: &mut Stream, dest: u64, source: u64, 
         return Vec::new();
     }
     let size = from.compacted.as_ref().map_or(0, |s| s.read());
-    let compacting = compact && compact_on() && size > 0 && size < from.object.size;
+    // mac (`WINMAC_RT_COPY_SAFE`): a refitted source's written size is stale; copy it at its full size.
+    let compacting = compact && compact_on() && rt_copy::compacts(size, from.object.size, from.updates, rt_copy::on());
+    if !compacting && compact && compact_on() && rt_copy::compacts(size, from.object.size, 0, true) {
+        let n = rt_copy::note_refitted();
+        if n.is_power_of_two() {
+            tracing::info!(copies = n, "metal rt: compacting copies made at full size, their source was refitted after its build (WINMAC_RT_COPY_SAFE)");
+        }
+    }
     if compact && compact_on() && !compacting {
         STAGE3[4].fetch_add(1, Ordering::Relaxed);
     }
@@ -1789,7 +1816,8 @@ pub(crate) fn record(list: usize, jobs: Vec<Job>, rehydrate: bool, asks: Vec<(u6
     let mut jobs = Some(jobs);
     let mut written = Vec::new();
     let done = crate::list::metal::structures(list as crate::object::This, |stream| {
-        let mut kept = record_jobs(m, stream, jobs.take().unwrap_or_default(), rehydrate);
+        let asked: Vec<u64> = asks.iter().map(|&(name, _)| name).collect();
+        let mut kept = record_jobs_with_asks(m, stream, jobs.take().unwrap_or_default(), rehydrate, &asked);
         kept.extend(answer(stream, &asks, &mut written));
         kept
     });
@@ -2092,6 +2120,12 @@ fn keep_store(pending: &mut [(u64, Option<Arc<Built>>)], keys: &std::collections
 /// commands name. Inside `memory::collecting`, the title memory the builds read is pinned
 /// with the stream.
 pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydrate: bool) -> Vec<Kept> {
+    record_jobs_with_asks(m, stream, jobs, rehydrate, &[])
+}
+
+/// [`record_jobs`] with the names this call asks for a compacted size (`WINMAC_METAL_RT_STREAM_OPT`):
+/// a build named there gets its size slot written even where it does not allow compaction.
+fn record_jobs_with_asks(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydrate: bool, asked: &[u64]) -> Vec<Kept> {
     let (jobs, keep_keys) = keep_split(jobs, rehydrate);
     let mut kept = Vec::new();
     // Title memory that is no longer mapped when the list is submitted resolves to this
@@ -2429,7 +2463,13 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
             }
             // Stage 3: a full build that allows compaction (D3D12's flag 2) has its compacted size written.
             // (`WINMAC_METAL_RT=only`: every full build, as the title may ask the size of any.)
-            let compacted = if !refit && ((job.flags & 2 != 0 && compact_on()) || crate::mac_switches::metal_rt_only()) { SizeSlot::take() } else { None };
+            // mac (`WINMAC_METAL_RT_STREAM_OPT`): with the switch, a size is written where the build allows
+            // compaction or this call asks for it; without it, exactly the rule before (`rt_stream`).
+            let compacted = if rt_stream::needs_compacted_size(refit, job.flags, compact_on(), crate::mac_switches::metal_rt_only(), rt_stream::on(), asked.contains(&job.dest)) {
+                SizeSlot::take()
+            } else {
+                None
+            };
             if let (Some(slot), Some(sizes)) = (&compacted, sizes()) {
                 pending_sizes.push((object.handle, (sizes.buffer.handle(), slot.0)));
             }
@@ -2517,6 +2557,25 @@ fn hash_tlas_inputs(
     *h.finalize().as_bytes()
 }
 
+/// `WINMAC_RAYS_MIN_SIZE=<metres>` (off unless set): objects whose longest side is shorter are left out of what rays meet.
+/// They are drawn as before; reflections, bounced light and shadows from rays do without them.
+fn min_size() -> f32 {
+    static SIZE: OnceLock<f32> = OnceLock::new();
+    *SIZE.get_or_init(|| {
+        let size = std::env::var("WINMAC_RAYS_MIN_SIZE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|s| *s > 0.0).map_or(0.0, |s| s.min(50.0));
+        if size > 0.0 {
+            tracing::info!("WINMAC_RAYS_MIN_SIZE: rays go past objects shorter than {size} m");
+        }
+        size
+    })
+}
+
+/// The longest side of a box under an instance's transform, along the box's own axes, so that turning does not change it.
+fn longest(b: &[f32; 6], transform: &[u32; 16]) -> f32 {
+    let t = |r: usize, c: usize| f32::from_bits(transform[4 * r + c]);
+    (0..3).map(|c| (b[c + 3] - b[c]) * (t(0, c).powi(2) + t(1, c).powi(2) + t(2, c).powi(2)).sqrt()).fold(0.0, f32::max)
+}
+
 /// The buffer of the top level `job` describes, built into `top`: the header, the count, the
 /// contributions and the records, each instance's bottom level looked up in the table as it
 /// stands now (the bottom levels of the same call are in it already: a call's structures are
@@ -2540,15 +2599,62 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
     let mut stats = InstanceStats::default();
     let mut positions = crate::mac_switches::metal_rt_view().then(|| Vec::with_capacity(n));
     let (mut unbuilt, mut null) = (0u64, 0u64);
+    // mac (`WINMAC_METAL_RT_TOP_ONCE`): each bottom level looked up once a build (see `rt_top`).
+    let top_once = rt_top::on();
+    let call = top_once.then(rt_top::begin);
+    let least = min_size();
+    // (A copy's box is read once, and only when the GPU has written the copy.)
+    let written = super::memory::finished_frame();
     {
         let map = map_read();
         for (i, d) in job.instances.iter().enumerate() {
             let bottom = u64::from(d[14]) | u64::from(d[15]) << 32;
             let mut copy = NONE;
-            let named = match bottom {
+            let named: Option<u64> = match bottom {
                 0 => {
                     null += 1;
                     None
+                }
+                at if top_once => {
+                    let call = call.expect("a call of the kept rows");
+                    let what = match rt_top::get(call, at) {
+                        Some(what) => what,
+                        None => {
+                            let what = match map.get(&at) {
+                                Some(b) if !b.top && !b.empty => {
+                                    if held.insert(b.object.handle) {
+                                        holds.push(b.object.clone());
+                                        if let Some(r) = &b.positions {
+                                            ranges.push(r.clone());
+                                        }
+                                    }
+                                    match &b.positions {
+                                        Some(r) => rt_top::What::Built { id: b.object.id, copy: r.at as u32, missing: 255 },
+                                        None => rt_top::What::Built { id: b.object.id, copy: NONE, missing: u8::from(!b.shared) },
+                                    }
+                                }
+                                Some(b) if !b.top => rt_top::What::Empty,
+                                _ => rt_top::What::Unbuilt,
+                            };
+                            rt_top::put(call, at, what);
+                            what
+                        }
+                    };
+                    match what {
+                        rt_top::What::Built { id, copy: written, missing } => {
+                            stats.named += 1;
+                            if missing != 255 {
+                                stats.missing[missing as usize] += 1;
+                            }
+                            copy = written;
+                            Some(id)
+                        }
+                        rt_top::What::Empty => None,
+                        rt_top::What::Unbuilt => {
+                            unbuilt += 1;
+                            None
+                        }
+                    }
                 }
                 at => match map.get(&at) {
                     Some(b) if !b.top && !b.empty => {
@@ -2564,7 +2670,7 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
                                 ranges.push(r.clone());
                             }
                         }
-                        Some(&b.object)
+                        Some(b.object.id)
                     }
                     Some(b) if !b.top => None,
                     _ => {
@@ -2573,9 +2679,13 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
                     }
                 },
             };
+            let small = least > 0.0
+                && named.is_some()
+                && map.get(&bottom).and_then(|b| b.positions.as_ref()).filter(|r| r.born < written).and_then(|r| world::bounds(r)).is_some_and(|b| longest(&b, d) < least);
+            let named = named.filter(|_| !small);
             let mut raw_tf = [0u32; 12];
             raw_tf.copy_from_slice(&d[..12]);
-            let tf_ok = transform_finite_and_bounded(&raw_tf);
+            let tf_ok = if top_once { rt_top::in_range(&raw_tf) } else { transform_finite_and_bounded(&raw_tf) };
             if named.is_some() && !tf_ok {
                 let k = BAD_TRANSFORMS.fetch_add(1, Ordering::Relaxed);
                 if k < 20 {
@@ -2583,13 +2693,13 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
                 }
             }
             let (id, mask, transform) = match named {
-                Some(object) if tf_ok && (d[12] >> 24) != 0 => {
+                Some(id) if tf_ok && (d[12] >> 24) != 0 => {
                     let p = [f32::from_bits(d[3]), f32::from_bits(d[7]), f32::from_bits(d[11])];
                     stats.include(p);
                     if let Some(v) = &mut positions {
                         v.push(p);
                     }
-                    (object.id, d[12] >> 24, raw_tf)
+                    (id, d[12] >> 24, raw_tf)
                 }
                 _ => (stand.object.id, 0, laid.map_or([0u32; 12], |l| idle(&l.list[i].1))),
             };
@@ -2926,7 +3036,55 @@ pub(crate) fn empty_program(hash: &str) -> bool {
         }
         list
     });
-    !list.is_empty() && list.iter().any(|h| h.eq_ignore_ascii_case(hash))
+    part_out(hash) || (!list.is_empty() && list.iter().any(|h| h.eq_ignore_ascii_case(hash)))
+}
+
+/// `WINMAC_RAYS_NEAR_BOUNCE=1`: whether structure slot `k` of program `hash` is the far world's, in a program of the
+/// bounced light: it then gets the empty top level, so a ray that hits nothing near sees the sky. Walls, streets and
+/// everything else near stay as they are, and so do reflections, glass and the sun's shadows, which keep the far world too.
+/// (The title has a form of each of these programs without the far world; `*_WithFar` are the ones it runs.)
+pub(crate) fn far_out(hash: &str, k: u8) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WINMAC_RAYS_NEAR_BOUNCE").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("WINMAC_RAYS_NEAR_BOUNCE: bounced light's rays go through the near world only");
+        }
+        on
+    }) && matches!(
+        (hash, k),
+        // Its slot differs by program: the one the form without the far world lacks, and the one traced with mask 0xFF.
+        ("b58eb3ca6ee46427" | "3592426e3e9142d8" | "f607780aa8e502d0", 1) | ("f22a76fcb967ee59", 0)
+    )
+}
+
+/// The parts of the title's ray tracing, by the programs that trace them.
+const RAY_PARTS: [(&str, &[&str]); 7] = [
+    ("reflections", &["6d7fe7745ab9c6d8"]),
+    ("glass and other see-through things", &["36f04a4ed0ad1d9b"]),
+    ("the irradiance cache", &["b58eb3ca6ee46427", "f607780aa8e502d0"]),
+    ("the primary probes", &["3592426e3e9142d8"]),
+    ("the screen probes", &["f22a76fcb967ee59"]),
+    ("the sun's far shadows", &["17829ac71aab4e8d", "a1b20bc47e3c9597", "afeea48bbb9913ad", "e8c962358d862e3f"]),
+    ("every part", &[]),
+];
+
+/// `WINMAC_RAY_PARTS_AB=<seconds>` (a diagnostic, off unless set): by turns so long one part's rays miss, with a turn of
+/// full rays before each, and said at each turn: what every part costs, in one place.
+fn part_out(hash: &str) -> bool {
+    static EVERY: OnceLock<u64> = OnceLock::new();
+    static FROM: OnceLock<Instant> = OnceLock::new();
+    static TURN: AtomicU64 = AtomicU64::new(u64::MAX);
+    let every = *EVERY.get_or_init(|| std::env::var("WINMAC_RAY_PARTS_AB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0));
+    if every == 0 {
+        return false;
+    }
+    let turn = FROM.get_or_init(Instant::now).elapsed().as_secs() / every;
+    let part = (turn % 2 == 1).then(|| RAY_PARTS[(turn / 2) as usize % RAY_PARTS.len()]);
+    if TURN.swap(turn, Ordering::Relaxed) != turn {
+        tracing::info!("WINMAC_RAY_PARTS_AB: turn {turn}: without {}", part.map_or("nothing", |p| p.0));
+    }
+    part.is_some_and(|(_, programs)| programs.is_empty() || programs.contains(&hash))
 }
 
 /// Logs the first dispatch of a program that traces through the resource heap.
@@ -3213,6 +3371,19 @@ pub(crate) fn held() -> (u64, u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_objects_longest_side_follows_its_scale_and_not_its_turn() {
+        let of = |t: [f32; 12]| {
+            let mut d = [0u32; 16];
+            d[..12].copy_from_slice(&t.map(f32::to_bits));
+            longest(&[-1.0, 0.0, 0.0, 1.0, 1.0, 0.5], &d)
+        };
+        assert_eq!(of([1.0, 0.0, 0.0, 900.0, 0.0, 1.0, 0.0, 5.0, 0.0, 0.0, 1.0, -7.0]), 2.0);
+        assert_eq!(of([3.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]), 6.0);
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((of([h, -h, 0.0, 0.0, h, h, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]) - 2.0).abs() < 1e-5);
+    }
 
     #[test]
     fn instance_bounds_ignore_nonfinite_transforms() {
