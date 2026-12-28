@@ -17,6 +17,15 @@ say() { print -P "%F{cyan}==>%f $*"; }
 warn() { print -P "%F{yellow}note:%f $*" >&2; }
 die() { print -P "%F{red}error:%f $*" >&2; exit 1; }
 
+# As in setup.sh: a ready-built engine would be started in place of what is built here, so it is set aside.
+export WINMAC_PREBUILT=0
+if [[ -f $ROOT/target/engine/engine.json ]]; then
+  aside="$ROOT/target/ready-built-$(date +%Y%m%d-%H%M%S)"
+  say "setting the ready-built engine aside in target/${aside:t}"
+  mkdir "$aside"
+  mv "$ROOT/target/engine" "$aside/"
+fi
+
 seeded_rosetta_cache=0
 
 # Copy-on-write seed a fresh ARM64 prefix's WinMac cache from an existing

@@ -62,6 +62,10 @@ rm "$root/target/engine/engine.json"; echo mine > "$root/target/wine-cx/mark"
 run --archive "$tmp/one.tar.xz" --replace && [ "$(mark)" = one ] || { cat "$tmp/log"; fail "--replace"; }
 [ "$(cat "$root/target/built-from-source/wine-cx/mark")" = mine ] || fail "the engine built here was not kept"
 
+# Upstream's release is not downloaded into this fork by itself.
+! run || fail "upstream's engine was installed"
+grep -q "^error: .*this fork's changes" "$tmp/log" && [ "$(mark)" = one ] || { cat "$tmp/log"; fail "no reason given for upstream's engine"; }
+
 # The download: checked against its checksum, and used again from the cache.
 mkdir "$tmp/www"; cp "$tmp/two.tar.xz" "$tmp/www/WinMac-engine-v9.8.7.tar.xz"
 (cd "$tmp/www" && shasum -a 256 *.xz > WinMac-engine-v9.8.7.tar.xz.sha256)

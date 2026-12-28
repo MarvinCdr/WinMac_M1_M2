@@ -39,7 +39,7 @@
 >    ```bash
 >    ./setup.sh
 >    ```
->    Do **not** use *Install the engine* in the app's Setup page: that is upstream's ready-built engine, without the changes of this fork. If you use that page, pick **Build it from source instead**.
+>    Do **not** use *Install the engine* in the app's Setup page: that is upstream's ready-built engine, without the changes of this fork. If you use that page, pick **Build it from source instead**. Since this version the button refuses and says why.
 > 5. **Native ARM64 engine (CrossArch), macOS 27 or newer.** Needs Apple's [Metal Shader Converter](https://developer.apple.com/metal/shader-converter/) installed first; the script tells you if anything else is missing:
 >    ```bash
 >    tools/macos/setup-arm64.sh
@@ -72,6 +72,7 @@
 >
 > - v0.1.20 and the controls fix of 27 Dec changed Wine's patches, so the scripts build part of Wine again (it takes a while; you do not have to do anything).
 > - The first start after an update translates every shader again, once.
+> - **Ever pressed *Install the engine*?** Then the original engine is what starts, and nothing of this fork's engine runs. The two setup scripts above now set it aside by themselves (`target/ready-built-…`, nothing is deleted).
 > - When WinMac.app offers **Update & Restart**, choose **Later**: that is upstream's update. This fork is updated with `git pull`, after we have merged the new version.
 > - To go back to the previous version: `git checkout m2pro-v0.1.19` and run the same scripts.
 >
@@ -116,14 +117,14 @@
 >
 > ### Another Mac: M1 Pro (8-core), 16 GB
 >
-> Sent by a player on 27 Dec 2026: MacBook Pro 14", M1 Pro 8-core, 16 GB, macOS 27.3.1, native ARM64 engine (CrossArch), in the middle of Vice City, the heaviest part of the map. Their numbers, not measured by us:
+> Sent by a player on 27 Dec 2026: MacBook Pro 14", M1 Pro 8-core, 16 GB, macOS 27.3.1, native ARM64 engine (CrossArch), in the middle of Vice City, the heaviest part of the map. Their numbers, not measured by us. **Correction:** this Mac was starting upstream's ready-built game program (*Install the engine* in Setup) with this fork's Metal part, so these are **not** results of this fork as a whole; new ones will replace them:
 >
 > | | fps |
 > |---|---|
 > | **Real frames** | 12-17.5, mostly steady at **14.5-15.2**, sometimes 20-22 |
 > | With frame generation (ZverDVD's) | 24.5-33 shown |
 >
-> The settings are the lightest there are: output 1024 × 576 at 33% (the game draws about 338 × 190), MetalFX temporal, no rays, crowds and traffic 10%, draw distance 20%. The processor often sits at 100% there, and then the controls can stop answering: `WINMAC_INPUT_PRIORITY=1` (above) is meant for that, and is **not in this list** because it had not been tried on this Mac yet.
+> Settings: output 1024 × 576 with 33% asked for, which upstream's program does not take (44% is its least): a log from this Mac shows the game drawing 682 × 384. With this fork's program 33% is taken (about 338 × 190): quicker and much softer, so ask for 66% to keep the same picture. Also FSR 4 Lite, no rays, crowds and traffic 10%, draw distance 20%. The processor often sits at 100% there, and then the controls can stop answering: `WINMAC_INPUT_PRIORITY=1` (above) is meant for that, and is **not in this list** because upstream's program does not know it: it has not been tried in full on this Mac yet.
 >
 > <details><summary>All their switches</summary>
 >

@@ -21,6 +21,10 @@ fail() { echo "error: $*" >&2; exit 1; }
 step() { echo "STEP $1 5 $2"; }
 version=$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)
 
+# The release's engine is upstream's: started in this folder, it would leave out every change of this fork.
+[ -n "$archive" ] || [ -n "${WINMAC_ENGINE_URL:-}" ] ||
+    fail "The ready-built engine is the original WinMac's, without this fork's changes. Choose Build it from source, or run ./setup.sh."
+
 step 1 "Checking this Mac"
 [ "$(uname -m)" = arm64 ] || fail "WinMac needs a Mac with Apple Silicon."
 [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || fail "WinMac needs macOS 15 or newer."
