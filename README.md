@@ -114,6 +114,33 @@
 >
 > On 16 GB keep the launcher's `WINMAC_SET=16gb` (added by itself) and lower draw distance or crowds if the Mac starts swapping.
 >
+> ### Another Mac: M1 Pro (8-core), 16 GB
+>
+> Sent by a player on 27 Dec 2026: MacBook Pro 14", M1 Pro 8-core, 16 GB, macOS 27.3.1, native ARM64 engine (CrossArch), in the middle of Vice City, the heaviest part of the map. Their numbers, not measured by us:
+>
+> | | fps |
+> |---|---|
+> | **Real frames** | 12-17.5, mostly steady at **14.5-15.2**, sometimes 20-22 |
+> | With frame generation (ZverDVD's) | 24.5-33 shown |
+>
+> The settings are the lightest there are: output 1024 × 576 at 33% (the game draws about 338 × 190), MetalFX temporal, no rays, crowds and traffic 10%, draw distance 20%. The processor often sits at 100% there, and then the controls can stop answering: `WINMAC_INPUT_PRIORITY=1` (above) is meant for that, and is **not in this list** because it had not been tried on this Mac yet.
+>
+> <details><summary>All their switches</summary>
+>
+> ```bash
+> RAYS=0 WINMAC_SET=16gb
+> WINMAC_OUTPUT=1024x576 WINMAC_UPSCALER_MODE=33% WINMAC_FIDELITYFX_METALFX=temporal
+> WINMAC_METALFX_SHARPNESS=0 WINMAC_METAL_RETINA=1 WINMAC_FSR4=412 WINMAC_FSR4_MODE=lite-pixfix
+> WINMAC_METALFX_FG=mvfg WINMAC_METALFX_FG_EVEN=1 WINMAC_METALFX_FG_PROJECT=0
+> WINMAC_CROWD_DENSITY=0.1 WINMAC_TRAFFIC_DENSITY=0.1 WINMAC_DRAW_SCALE=0.2
+> WINMAC_DEPTH_OF_FIELD=0 WINMAC_TITLE_GI=0 WINMAC_SHADOW_26=1
+> WINMAC_SUBRENDER_WORKERS=6 WINMAC_DSTORAGE_BATCH=1 WINMAC_AUDIO_CUSHION_MS=20
+> WINMAC_METAL_F16_RNE=1 WINMAC_METAL_SINGLE_CLAMP=1 WINMAC_SHADER_CLEAN_PASSES=31
+> WINMAC_METAL_GOVERNOR=0 WINMAC_METAL_INIT_PROBE_RAYS=1
+> ```
+>
+> </details>
+>
 > ### Upscaler and scaling filter: what they are and which to pick
 >
 > The picture goes through two separate steps, set in two separate places:
