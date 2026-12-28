@@ -577,6 +577,15 @@ static void check_live(void) API_AVAILABLE(macos(26.0))
     // A submission that counts as done and left no mark: the queue is tested once, and the gap said once.
     works(40);
     CHECK(!said("counts as done", ""));
+    // One the GPU began and gave no sane end is named with its compute pipelines; one that ended is not.
+    m4q_note_hung(last_serial, 5.0, 5.1);
+    CHECK(!said("begun, never ended", ""));
+    pthread_mutex_lock(&submit_lock);
+    m4q_trails[last_serial % M4Q_TRAIL].comp_n = 2;
+    m4q_trails[last_serial % M4Q_TRAIL].comps[0] = 0xabc1; m4q_trails[last_serial % M4Q_TRAIL].comps[1] = 0xabc2;
+    pthread_mutex_unlock(&submit_lock);
+    m4q_note_hung(last_serial, 5.0, 1e12);
+    CHECK(said("begun, never ended", "") == 1 && said("compute pipelines of", "(2, 2 shown): abc1 abc2") == 1);
     u64 lost = last_serial;
     ((u64 *)m4q_marks.contents)[2 * m4q_trails[lost % M4Q_TRAIL].slot + 1] = 0;
     works(41); works(42);

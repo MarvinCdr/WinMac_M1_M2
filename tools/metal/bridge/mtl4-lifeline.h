@@ -21,6 +21,7 @@ enum {
     M4Q_TEST_MS = 2000,   // how long a test may take
     M4Q_TRAIL = 64,       // submissions remembered; more than can be under way (MTL4_CMD_RING)
     M4Q_TRAIL_PIPES = 6,
+    M4Q_TRAIL_COMPS = 128, // compute pipelines remembered of a submission: what hangs the GPU is a compute program
 };
 static const u64 M4Q_PAUSE_NS = 10000000000ull; // after an attempt that led nowhere
 
@@ -142,6 +143,8 @@ struct m4q_trail {
     uint32_t dispatches, draws, builds;
     uint32_t pipe_n;  // changes of pipeline; the last few are in `pipes`
     u64 pipes[M4Q_TRAIL_PIPES];
+    uint32_t comp_n;  // dispatches whose pipeline is not the one before's; the first of them are in `comps`
+    u64 comps[M4Q_TRAIL_COMPS];
 };
 static _Atomic int m4q_trail_open;   // submissions are recorded
 static struct m4q_trail m4q_current; // submit_lock: the submission being encoded
@@ -180,7 +183,14 @@ static inline void m4q_note_work(int kind, u64 pipe)
     struct m4q_trail *t = &m4q_current;
     if (kind == M4Q_DRAW) { t->draws++; return; }
     if (kind == M4Q_RT) { t->builds++; return; }
-    if (kind == M4Q_DISPATCH) t->dispatches++;
+    if (kind == M4Q_DISPATCH) {
+        t->dispatches++;
+        uint32_t n = t->comp_n;
+        if (!n || n > M4Q_TRAIL_COMPS || t->comps[n - 1] != pipe) {
+            if (n < M4Q_TRAIL_COMPS) t->comps[n] = pipe;
+            t->comp_n++;
+        }
+    }
     if (!t->pipe_n || t->pipes[(t->pipe_n - 1) % M4Q_TRAIL_PIPES] != pipe)
         t->pipes[t->pipe_n++ % M4Q_TRAIL_PIPES] = pipe;
 }
@@ -238,6 +248,24 @@ static void m4q_trail_say(const char *why, const char *what, const struct m4q_tr
         at += (uint32_t)snprintf(pipes + at, sizeof(pipes) - at, " %llx", t->pipes[(t->pipe_n - n + i) % M4Q_TRAIL_PIPES]);
     fprintf(stderr, "winmac_metal: mtl4 trail (%s): %s %llu: %u dispatches, %u draws, %u structure builds, %u pipeline changes, last pipelines:%s\n",
             why ?: "?", what, t->serial, t->dispatches, t->draws, t->builds, t->pipe_n, n ? pipes : " none");
+    char comps[M4Q_TRAIL_COMPS * 20 + 1] = "";
+    n = t->comp_n < M4Q_TRAIL_COMPS ? t->comp_n : M4Q_TRAIL_COMPS;
+    for (uint32_t i = 0, at = 0; i < n; i++) at += (uint32_t)snprintf(comps + at, sizeof(comps) - at, " %llx", t->comps[i]);
+    if (n) fprintf(stderr, "winmac_metal: mtl4 trail (%s): compute pipelines of %llu, in order (%u, %u shown):%s\n", why ?: "?", t->serial, t->comp_n, n, comps);
+}
+
+// A submission the GPU began and gave no sane end: what hung, or what the hang took along. Its error may name another one.
+static void m4q_note_hung(u64 serial, double start, double end)
+{
+    if (!m4q_recording() || start <= 0 || (end >= start && end - start < 60.0)) return;
+    static _Atomic int said;
+    if (atomic_fetch_add(&said, 1) >= 8) return;
+    struct m4q_trail hung = {0};
+    os_unfair_lock_lock(&m4q_trail_lock);
+    if (m4q_trails[serial % M4Q_TRAIL].serial == serial) hung = m4q_trails[serial % M4Q_TRAIL];
+    os_unfair_lock_unlock(&m4q_trail_lock);
+    if (hung.serial) m4q_trail_say("no sane end", "begun, never ended:", &hung);
+    else fprintf(stderr, "winmac_metal: mtl4 trail (no sane end): submission %llu, forgotten already\n", serial);
 }
 
 // `serial` 0: no submission to name.

@@ -90,7 +90,7 @@
 > - **Controls that lag or stay held at 100 % CPU** (27 Dec 2026, `WINMAC_INPUT_PRIORITY=1`, *Controls first* on the page *All switches*, off by default). Every key and controller report passes through one thread of Wine that ran behind the game's own 13 job threads: with every core busy it waited its turn while the frame rate held. With the switch it answers first. In our offline test on an M2 Pro with all cores busy, its longest answer went from 26-202 ms to 0.25 ms at most, and the busy threads got through about the same work. **Not measured in play yet:** tell us if it helps you. Wine is built again for it: run the setup scripts of [Update](#update-this-fork).
 > - **Controller input that arrives seconds late** (27 Dec 2026, always on; WinMac's pull request #695): Wine kept every unread controller report, one for each axis that moved, so with two sticks moving the queue could grow and the game got older and older input, such as a shot that comes a couple of seconds after the trigger. Now at most 32 wait, and the axes of one reading are one report. Its author measured it fixed on an M4 Pro under Rosetta; on the native ARM64 engine it is **not measured in play yet**. Wine is built again for it: run the setup scripts of [Update](#update-this-fork).
 > - **Choice of frame generator:** WinMac (MetalFX), ZverDVD's or MetalDuck's, each with its own options. Generated frames do not count as real fps.
-> - **Ray tracing in one card** (28 Dec 2026, *Settings → Rays*): *No rays*, *Light rays*, *Enhanced* and *Complete rays*, with what makes rays heavy. **Enhanced** has a quality control from 5 to 100: see [below](#pick-how-much-ray-tracing-you-want). New, **not measured in play yet**.
+> - **Ray tracing in one card** (28 Dec 2026, *Settings → Rays*): *No rays*, *Light rays*, *Enhanced* and *Complete rays*, with what makes rays heavy. **Enhanced** has a quality control from 5 to 100: see [below](#pick-how-much-ray-tracing-you-want). New: only a few short sessions so far.
 > - **Ray structures built side by side** (`WINMAC_MTL4_RT_M3_SPLIT=1`, part of *Complete rays*): in busy moments on an M2 Pro, 5.4 ms a frame where 8.6 was expected.
 > - **Quick shots count** (28 Dec 2026): a trigger pulled and let go between two frames is no longer missed. In our test at 14 frames a second 13 of 13 pulls arrived, before 3 of 13.
 > - **31 of WinMac's open pull requests** that suit M1 and M2, nearly all as switches that are off: #430 #451 #482 #554 #561 #621 #646 #648 (part) #653 #654 #695 #698 #723 #761 #762 #763 #764 #767 #786 #787 #788 #790 #793 #794 #813 #815 #816 #828 #830 #834 #842. Thanks to their authors.
@@ -210,9 +210,9 @@
 > | **50 Medium** | under 3.75 m (people, furniture); light from rays is capped | -15 to -22 % | 91-96 % |
 > | **25 Low** | under 6.6 m | about -29 % | 88-89 % |
 > | **10-20** | as Low, and bounced light is an estimate; reflections stay real | not measured | not measured |
-> | **5** | everything: no scene for rays, light is an estimate | none | none |
+> | **5 Minimum** | everything: no scene for rays, light is an estimate | none | none |
 >
-> People and plants are also brought up to date less often: every second time, under 60 every fourth. **Not played yet**, indoors included: tell us how it looks on your Mac.
+> People and plants are also brought up to date less often: every second time, under 60 every fourth. Played only for a few minutes so far ([numbers](#measured-on-v0120-m2-pro-32-gb)), and we have not compared the levels in one place yet: tell us how rooms and reflections look on your Mac.
 >
 > #### Measured on v0.1.20 (M2 Pro, 32 GB)
 >
@@ -223,7 +223,9 @@
 > | No rays | 1280 × 720, 50 % | 18.7 | 54 ms |
 > | Complete rays | 1280 × 720, 50 % | 12.6 | 84 ms |
 > | Complete rays | 1920 × 1080, 44 % | 11.7-12.6 | 75-89 ms |
-> | Enhanced at 5 | 1280 × 720, 704 × 400 drawn | 16.3 (40 seconds only) | 64 ms |
+> | Enhanced at 100 | 1280 × 720, 55 % | 17.1 (2 minutes) | 51 ms |
+> | Enhanced at 50 | 1280 × 720, 55 % | 14.3 (30 seconds only) | 68 ms |
+> | Enhanced at 5 | 1280 × 720, 55 % | 16.3 and 17.4 (40 seconds each) | 58-64 ms |
 > | Enhanced at 5 | 1664 × 936, 44 % | 13.4 | 76 ms |
 > | Enhanced at 5 | 1920 × 1080, 44 % | 14.0 (90 seconds) | 74 ms |
 >
@@ -251,7 +253,7 @@
 > The upscaler and frame generation chosen in F10 win over the launcher: leave F10's upscaler on *default* to use the launcher's choice.
 >
 > **Known problems**
-> - **A rare GPU fault** on M1/M2 (`iogpu=11` in the log): the game stops and the whole screen can freeze for some seconds. We have seen it with and without the ray fix, a player had GPU errors on an M1 Pro with 16 GB too, and we do not know the cause yet. Save often. If it happens to you, set `WINMAC_PROGRAM_NAMES=1` (*Log shader names*) and keep the log: the next one then names the programs that were running.
+> - **A rare GPU fault** on M1/M2 (`iogpu=3` or `iogpu=11` in the log): the game stops and the whole screen can freeze for some seconds. On our M2 Pro, 6 of 131 starts ended in one just as the world appeared, with and without the ray fix; it can also come later. A player had GPU errors on an M1 Pro with 16 GB too. **We do not know the cause yet.** Save often, and just start again. With FSR 4 keep `WINMAC_FSR4_MTL4_INLINE=0`: fewer of our starts failed with it (2 of 92, against 4 of 39). To help find it, set `WINMAC_PROGRAM_NAMES=1` and *Keep a log of each session*: since 28 Dec the log names the compute programs of the work that hung ("begun, never ended").
 > - Native ARM64 (CrossArch): pipeline preparation crashes or stalls at the same pipeline (seen on a 16 GB M2 Pro with Apple's standalone converter in /usr/local/lib): turn on **Native ARM64: Rosetta's shader converter** (`WINMAC_ARM64_MSC=rosetta`), or play on Rosetta 2. On Rosetta, a crash while *Preparing shaders*: `WINMAC_NATIVE_PREBUILD=0`.
 > - The first Play right after the shader pack can end without the game starting ("View Log"): close WinMac, end leftover `wine` processes (or restart the Mac), and press Play again.
 > - Benchmark scenes (Benchmarks page) can hang the GPU on M2 with hardware rays right after the scene teleports. Use No rays for scenes.

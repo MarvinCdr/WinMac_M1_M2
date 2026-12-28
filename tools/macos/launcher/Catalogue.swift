@@ -195,7 +195,7 @@ extension Settings {
     }
     /// How much of the scene rays get under Enhanced, 5 to 100 (rays.sh says what each number leaves out).
     var rayQuality: Int? { extra["WINMAC_RAYS_QUALITY"].flatMap { Int($0) } }
-    static let rayLevels: [(quality: Int, name: String)] = [(25, "Low"), (50, "Medium"), (75, "High"), (100, "Best")]
+    static let rayLevels: [(quality: Int, name: String)] = [(5, "Minimum"), (25, "Low"), (50, "Medium"), (75, "High"), (100, "Best")]
     mutating func choose(rayQuality q: Int) { choose("WINMAC_RAYS_QUALITY", String(min(max(q, 5), 100))) }
 
     /// Complete and Enhanced turn on the indoor sky fix with all that makes it cheaper at the same picture. The others leave those as they are.

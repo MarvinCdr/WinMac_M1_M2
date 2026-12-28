@@ -115,6 +115,42 @@ struct SettingsPage: View {
     private func note(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
 }
 
+/// Enhanced's own control: every step of 5, and the levels to jump to. A drag moves only this view: the settings, which
+/// draw the whole window again and are saved each time, get the number once it has stood still for a moment.
+private struct RayQuality: View {
+    let saved: Int
+    let choose: (Int) -> Void
+    @State private var moving: Int?
+
+    var body: some View {
+        let now = moving ?? saved
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Ray quality").font(.callout.weight(.semibold))
+                Spacer(minLength: 16)
+                Text("\(now)%").monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: Binding(get: { Double(now) }, set: { moving = Int($0.rounded()) }), in: 5...100, step: 5)
+                .labelsHidden().accessibilityLabel("Ray quality").accessibilityValue("\(now) percent")
+            HStack(spacing: 8) {
+                ForEach(Settings.rayLevels, id: \.quality) { level in
+                    Button("\(level.name) \(level.quality)%") { moving = nil; choose(level.quality) }
+                        .disabled(level.quality == now)
+                }
+            }
+        }
+        .task(id: moving) {
+            guard moving != nil, (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
+            keep()
+        }
+        .onDisappear(perform: keep)
+    }
+
+    private func keep() {
+        if let q = moving { choose(q); moving = nil }
+    }
+}
+
 /// Ray tracing on an M1 or M2 as one choice, what each costs, and the settings of the indoor sky fix.
 private struct RayFixCard<Rows: View>: View {
     @ObservedObject var s: Session
@@ -144,26 +180,6 @@ private struct RayFixCard<Rows: View>: View {
         }
     }
 
-    /// Enhanced's own control: every step of 5, and the four levels to jump to.
-    private var quality: some View {
-        let now = s.settings.rayQuality ?? 100
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Ray quality").font(.callout.weight(.semibold))
-                Spacer(minLength: 16)
-                Text("\(now)%").monospacedDigit().foregroundStyle(.secondary)
-            }
-            Slider(value: Binding(get: { Double(now) }, set: { s.settings.choose(rayQuality: Int($0.rounded())) }), in: 5...100, step: 5)
-                .labelsHidden().accessibilityLabel("Ray quality").accessibilityValue("\(now) percent")
-            HStack(spacing: 8) {
-                ForEach(Settings.rayLevels, id: \.quality) { level in
-                    Button("\(level.name) \(level.quality)%") { s.settings.choose(rayQuality: level.quality) }
-                        .disabled(level.quality == now)
-                }
-            }
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
@@ -172,7 +188,7 @@ private struct RayFixCard<Rows: View>: View {
                     get: { s.settings.rayMode }, set: { if let mode = $0 { s.settings.choose(rays: mode) } })) {
                     ForEach(Settings.RayMode.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                if s.settings.rayMode == .enhanced { quality }
+                if s.settings.rayMode == .enhanced { RayQuality(saved: s.settings.rayQuality ?? 100) { s.settings.choose(rayQuality: $0) } }
                 Text(says).font(.callout).foregroundStyle(.secondary).wraps()
                 if s.settings.rayMode == .full || s.settings.rayMode == .enhanced {
                     VStack(alignment: .leading, spacing: 6) {

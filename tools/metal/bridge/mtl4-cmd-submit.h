@@ -1479,6 +1479,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 if (!records) break;
                 u64 off = ~0ull;
                 if (o[0] == 2) {
+                    m4q_note_work(M4Q_DISPATCH, o[8]);
                     M4_GT_OWN(o[8]);
                     M4_PREP_DISPATCH();
                     if (!ok) break;
@@ -4277,6 +4278,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
             atomic_fetch_sub(&cb_inflight, 1);
             mtl4_slow_note("submit", end_commit_ns, 0, 0, fb.GPUStartTime, fb.GPUEndTime);
+            m4q_note_hung(serial, fb.GPUStartTime, fb.GPUEndTime);
             atomic_store(&cb_last_done_ns, now_ns());
             int fb_ok = (fb.error == nil);
             if (fb.error) {
