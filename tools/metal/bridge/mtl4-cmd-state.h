@@ -218,6 +218,8 @@ static void mtl4_rt_m3_release(u64 v)
 static _Atomic u64 mtl4_rt_m3_kept, mtl4_rt_m3_gpu_ns, mtl4_rt_m3_done, mtl4_rt_m3_said_ns;
 // What the runs held since the last line: bottom builds, bottom refits, top builds, top refits, copies/compactions, passes.
 static _Atomic u64 mtl4_rt_m3_k[7];      // [6]: barriers WINMAC_MTL4_RT_M3_LEAN left out
+// Log only: encoders the runs opened, commit-to-GPU-start waits (ns, summed), the longest run's GPU time (ns).
+static _Atomic u64 mtl4_rt_m3_encs, mtl4_rt_m3_wait_ns, mtl4_rt_m3_max_ns;
 static int mtl4_rt_m3_lean_on(void)
 {
     static int v = -1;
@@ -228,10 +230,13 @@ static int mtl4_rt_m3_lean_on(void)
     }
     return v;
 }
-static void mtl4_rt_m3_account(double start, double end)
+static void mtl4_rt_m3_account(double start, double end, u64 commit_ns)
 {
     u64 n = atomic_fetch_add(&mtl4_rt_m3_done, 1) + 1;
     u64 ns = (end > start && end - start < 60.0) ? (u64)((end - start) * 1e9) : 0;
+    u64 gs = start > 0 ? (u64)(start * 1e9) : 0;
+    if (gs > commit_ns && gs - commit_ns < 10000000000ull) atomic_fetch_add(&mtl4_rt_m3_wait_ns, gs - commit_ns);
+    for (u64 m = atomic_load(&mtl4_rt_m3_max_ns); ns > m && !atomic_compare_exchange_weak(&mtl4_rt_m3_max_ns, &m, ns);) {}
     u64 sum = atomic_fetch_add(&mtl4_rt_m3_gpu_ns, ns) + ns;
     u64 now = now_ns(), said = atomic_load(&mtl4_rt_m3_said_ns);
     if (!said) { atomic_compare_exchange_strong(&mtl4_rt_m3_said_ns, &said, now); return; }
@@ -245,6 +250,9 @@ static void mtl4_rt_m3_account(double start, double end)
             n, (now - said) / 1e9, sum / 1e6, n ? sum / 1e6 / n : 0.0, (unsigned long long)atomic_load(&mtl4_rt_m3_kept),
             (unsigned long long)k[0], (unsigned long long)k[1], (unsigned long long)k[2], (unsigned long long)k[3],
             (unsigned long long)k[4], (unsigned long long)k[5], (unsigned long long)k[6]);
+    u64 encs = atomic_exchange(&mtl4_rt_m3_encs, 0), wait = atomic_exchange(&mtl4_rt_m3_wait_ns, 0), most = atomic_exchange(&mtl4_rt_m3_max_ns, 0);
+    fprintf(stderr, "winmac_metal: WINMAC_MTL4_RT_M3 detail: encoders %llu (%.1f a run), commit to GPU start %.2f ms a run, longest run %.2f ms\n",
+            (unsigned long long)encs, n ? (double)encs / n : 0.0, n ? wait / 1e6 / n : 0.0, most / 1e6);
 }
 static int mtl4_rt_m3_on(void)
 {
@@ -530,6 +538,8 @@ static uint64_t mtl4_tlab_push(
 // once on stderr with where its time went: before the GPU started it (queued or waiting for an event) or on the GPU.
 static void mtl4_slow_note(const char *where, u64 commit_ns, double ks, double ke, double gs, double ge)
 {
+    // Only the Metal 3 queue's buffers bring kernel times, and commit_timed counts those.
+    if (ct_on() && ks <= 0 && gs > 0 && ge > gs) gap_note((double)commit_ns / 1e9, gs, ge);
     static int lim = -1;
     if (lim < 0) { const char *e = getenv("WINMAC_MTL4_SLOW_MS"); lim = (e && e[0]) ? atoi(e) : 500; }
     if (lim <= 0) return;
@@ -1040,7 +1050,7 @@ static void mtl4_cmd_init(void)
             }
         }
 
-        mtl4_at_c = mtl4_make_arg_table(8, 8, 4, NO);
+        mtl4_at_c = mtl4_make_arg_table(8, 9, 4, NO); // nine: the search of mfx-calm.h
         mtl4_at_r[0] = mtl4_make_arg_table(31, 0, 0, YES);
         mtl4_at_r[1] = mtl4_make_arg_table(8, 0, 0, NO);
         mtl4_at_r[2] = mtl4_make_arg_table(31, 0, 0, NO);

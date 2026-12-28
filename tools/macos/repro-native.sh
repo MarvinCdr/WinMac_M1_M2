@@ -133,7 +133,7 @@ else
     d WINMAC_METAL_DYLIB "$REPO/target/$BRIDGE_DIR/arm64-unix/winmac_metal.dylib"
     export WINEDLLPATH="$REPO/target/$BRIDGE_DIR:${WINEDLLPATH:-}"
     # A checkout updated without setup.sh leaves an old bridge, which winmac refuses (ABI mismatch): build it again.
-    if [ "$BRIDGE_DIR" = metal ]; then
+    if [ "$BRIDGE_DIR" = metal ] && [ -f "$REPO/tools/macos/metal-bridge.sh" ]; then
         for _input in "$REPO/tools/macos/metal-bridge.sh" "$REPO/tools/metal/bridge"/dualsense*.m \
                       "$REPO/tools/metal/bridge"/*.h "$REPO/tools/metal/bridge/msc-worker.c" \
                       "$REPO/tools/metal/fg-projection/projected.h" "$REPO/tools/metal/frame-replay"/*capture.h; do
@@ -184,6 +184,16 @@ if { [ "${WINMAC_SET:-}" = m4max-seriesx ] || [ "${WINMAC_APPLE9_MAX:-0}" = 1 ];
     esac
 fi
 d WINMAC_METAL_TEX_MIP_DROP 0
+# A relative game path is made absolute before the cd; a Z:\ path names no file here and passes as it is.
+case "$exe" in /*) ;; *) [ -f "$exe" ] && exe="$PWD/$exe" ;; esac
+# WINMAC_PRO_LOOK=1 turns the title's own picture settings up further than a console does, on top of Series X.
+if [ "${WINMAC_PRO_LOOK:-0}" = 1 ]; then
+    d WINMAC_CONSOLE series-x
+    ram=$(sysctl -n hw.memsize 2>/dev/null) || ram=
+    if [ -n "$ram" ] && [ "$((ram >> 30))" -lt 24 ]; then
+        echo "WinMac: the PS5 Pro look (WINMAC_PRO_LOOK) is meant for Macs with 24 GB of memory or more" >&2
+    fi
+fi
 cd "$REPO" || exit 1
 # WINMAC_CONSOLE=series-x plays the Series X profile (more memory and GPU load; not measured on 24 GB).
 exec bash tools/macos/play-main-mac.sh "$exe" --console "${WINMAC_CONSOLE:-series-s}" "$@"

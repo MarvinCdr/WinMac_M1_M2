@@ -281,6 +281,23 @@ fn title_output() -> String {
 /// Set along with the crash log, so a crash queries nothing.
 static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// Where the title's own hang check lies in memory.
+static HANG_CHECK: std::sync::OnceLock<std::ops::Range<usize>> = std::sync::OnceLock::new();
+
+/// Names the title's own hang check, so a crash report can say when it was
+/// that check which ended the title.
+pub fn note_hang_check(code: std::ops::Range<usize>) {
+    let _ = HANG_CHECK.set(code);
+}
+
+/// Whether the title's hang check ended it on purpose: a write to address 0
+/// in the check itself, or in what it called (both were seen).
+fn hang_check_ended_it(code: i32, p: &[usize], frames: &[u64], check: &std::ops::Range<usize>) -> bool {
+    code == EXCEPTION_ACCESS_VIOLATION
+        && p[..2] == [1, 0]
+        && frames.iter().take(2).any(|pc| check.contains(&(*pc as usize)))
+}
+
 /// What ends a crash report: the host, then the title's last debug output.
 fn report_end() -> String {
     let host = HOST.get().map_or("", String::as_str);
@@ -893,7 +910,7 @@ fn compare_registers(code: &[u8]) -> Option<(u8, u8)> {
 }
 
 /// The general register numbered `n` as instructions encode it.
-fn gpr(context: &mut CONTEXT, n: u8) -> &mut u64 {
+pub(crate) fn gpr(context: &mut CONTEXT, n: u8) -> &mut u64 {
     match n & 15 {
         0 => &mut context.Rax,
         1 => &mut context.Rcx,
@@ -924,7 +941,7 @@ fn cmp_flags(a: u64, b: u64) -> u32 {
         | ((r >> 63) as u32) << 7
         | ((((a ^ b) & (a ^ r)) >> 63) as u32) << 11
 }
-const CMP_FLAGS: u32 = 0x8d5;
+pub(crate) const CMP_FLAGS: u32 = 0x8d5;
 
 /// SSE4a's `extrq`/`insertq` (register forms, the only ones there are) on
 /// the saved XMM registers; returns the instruction's length.
@@ -983,6 +1000,11 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     // Opt-in recovery for the unchecked null vcall in the parachute stage (`WINMAC_PARACHUTE_GUARD=1`).
     // SAFETY: the system passes valid exception and context records.
     if unsafe { crate::parachute_guard::recover(&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) } {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
+    // A script's read through a null address (`WINMAC_EMPTY_READS=1`).
+    // SAFETY: the system passes valid exception and context records.
+    if unsafe { crate::empty_reads::answer(&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
     // A trap of the title's that `WINMAC_STEP_OVER` lets it go on behind.
@@ -1162,6 +1184,9 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         code as u32,
         locate(at)
     ));
+    if to_file && let Some(l) = crate::empty_reads::note() {
+        line(l);
+    }
     line(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
         context.Rax,
@@ -1184,8 +1209,12 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
-    for (i, pc) in unwind(*context).into_iter().enumerate() {
-        line(format!("  #{i:<2} {}", locate(pc as usize)));
+    let frames = unwind(*context);
+    for (i, pc) in frames.iter().enumerate() {
+        line(format!("  #{i:<2} {}", locate(*pc as usize)));
+    }
+    if HANG_CHECK.get().is_some_and(|check| hang_check_ended_it(code, &p, &frames, check)) {
+        line("  the title's own hang check ended it: no frame finished for about 30 s, or a thread stopped answering. Look for the freeze before this".into());
     }
     if to_file {
         let end = report_end();
@@ -1426,6 +1455,20 @@ mod tests {
         unwind_into(context, low, low + size_of_val(&words), &mut frames);
         assert_eq!(frames[0], 0x99_8987_45f4_9fd0);
         assert_eq!(frames[1..], words);
+    }
+
+    #[test]
+    fn only_the_hang_checks_own_crash_is_named() {
+        let check = 0x1000..0x2000;
+        let av = EXCEPTION_ACCESS_VIOLATION;
+        // The check faults itself, or what it called does.
+        assert!(hang_check_ended_it(av, &[1, 0], &[0x1100, 0x5000], &check));
+        assert!(hang_check_ended_it(av, &[1, 0], &[0x9000, 0x1100, 0x5000], &check));
+        // Another caller, a read, another address, another exception.
+        assert!(!hang_check_ended_it(av, &[1, 0], &[0x9000, 0x5000, 0x1100], &check));
+        assert!(!hang_check_ended_it(av, &[0, 0], &[0x1100], &check));
+        assert!(!hang_check_ended_it(av, &[1, 8], &[0x1100], &check));
+        assert!(!hang_check_ended_it(EXCEPTION_BREAKPOINT, &[1, 0], &[0x1100], &check));
     }
 
     #[test]

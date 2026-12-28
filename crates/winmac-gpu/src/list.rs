@@ -1419,7 +1419,28 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
 
 /// `BeginQuery`/`EndQuery(heap, type, index)`: queries are answered when
 /// resolved.
-extern "system" fn query_mark(_: This, _heap: This, _kind: u32, _index: u32) {}
+extern "system" fn query_mark(_: This, _heap: This, kind: u32, _index: u32) {
+    query_count(kind, 1, 0);
+}
+
+/// m2pro: how many queries the title marks and resolves, by kind, for the log (begin and end each count one mark).
+/// Measures whether real occlusion queries would matter before any are built.
+fn query_count(kind: u32, marks: u64, resolved: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static MARKS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static RESOLVED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let k = (kind as usize).min(3);
+    MARKS[k].fetch_add(marks, Relaxed);
+    RESOLVED[k].fetch_add(resolved, Relaxed);
+    if CALLS.fetch_add(1, Relaxed) % 20000 == 19999 {
+        let m: Vec<u64> = MARKS.iter().map(|a| a.load(Relaxed)).collect();
+        let r: Vec<u64> = RESOLVED.iter().map(|a| a.load(Relaxed)).collect();
+        tracing::info!(occlusion_marks = m[0], occlusion_resolved = r[0], binary_marks = m[1], binary_resolved = r[1],
+            timestamp_marks = m[2], timestamp_resolved = r[2], other_marks = m[3], other_resolved = r[3],
+            "queries so far (m2pro count; occlusion answers are a constant)");
+    }
+}
 
 /// `ResolveQueryData(heap, type, first, count, buffer, offset)`: writes
 /// each query's result into the buffer once the list has run. Timestamps
@@ -1441,6 +1462,7 @@ extern "system" fn resolve_queries(
     const BINARY: u32 = 1;
     const TIMESTAMP: u32 = 2;
     const PIPELINE_STATISTICS: u32 = 3;
+    query_count(kind, 0, u64::from(count));
     let Some((data, size)) = crate::resource::buffer_bytes(buffer) else {
         return;
     };
@@ -2368,6 +2390,8 @@ fn metal_lists() -> bool {
 }
 
 #[cfg(windows)]
+pub(crate) mod discard;
+#[cfg(windows)]
 pub(crate) mod metal;
 
 #[cfg(all(test, windows))]
@@ -2376,6 +2400,19 @@ pub(crate) fn has_newer_table(list: This) -> bool {
     // tests can switch layouts, so use this list's table.
     let table = unsafe { *list.cast::<*const *const ()>() };
     table == NEWER_LIST_FUNCTIONS.0.as_ptr() || table == METAL_NEWER_LIST_FUNCTIONS.0.as_ptr()
+}
+
+/// Whether a command list object is one of our direct lists recorded for Metal.
+///
+/// # Safety
+/// `list` is a live command list object.
+#[cfg(windows)]
+pub(crate) unsafe fn is_direct_metal(list: This) -> bool {
+    // SAFETY: every such object starts with the address of its table.
+    let table = unsafe { list.cast::<*const *const ()>().read() };
+    (table == METAL_LIST_FUNCTIONS.0.as_ptr() || table == METAL_NEWER_LIST_FUNCTIONS.0.as_ptr())
+        // SAFETY: one of ours, by its table.
+        && unsafe { (*list.cast::<List>()).kind } == 0
 }
 
 #[cfg(test)]

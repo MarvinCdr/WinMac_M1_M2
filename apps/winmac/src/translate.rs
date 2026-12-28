@@ -464,11 +464,17 @@ fn warm_stamp(dir: &Path, pack: &Path) -> Option<PathBuf> {
         "WINMAC_OUTPUT",
         "WINMAC_CONSOLE",
         "WINMAC_CONSERVATIVE_HIZ",
+        "WINMAC_MAKEUP_FIX",
+        "WINMAC_CUBE_ARRAYS",
+        "WINMAC_KEEP_LEGACY_ZERO",
+        "WINMAC_LIGHT_LIMITS",
+        "WINMAC_LANE_BRANCHES",
         "WINMAC_GPU",
         "WINMAC_PREWARM_METAL",
         "WINMAC_METAL_MTL4_COMPILER",
         "WINMAC_METAL_IR_FLAGS",
         "WINMAC_METAL_BOUNDS",
+        "WINMAC_METAL_BOUNDS_FOR",
         "WINMAC_METAL_NATIVE_SAMPLES",
         "WINMAC_METAL_F16_RNE",
         "WINMAC_METAL_REQ_TPG",
@@ -486,6 +492,9 @@ fn warm_stamp(dir: &Path, pack: &Path) -> Option<PathBuf> {
                 key.update(value.as_encoded_bytes());
             }
         }
+    }
+    if winmac_gpu::full_reflections::on() {
+        key.update(b"full reflections");
     }
     if let Some(m) = winmac_gpu::pipeline::msc_lib_metadata() {
         key.update(&m.len().to_le_bytes());

@@ -49,6 +49,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+mod world;
+
 use super::bridge::RtDesc;
 use super::stream::{RT_BOTTOM_HEAD, RT_GEOMETRY, RT_POSITIONS_HEAD, RT_REFIT, RtGeometry, RtPass};
 use super::{Handle, Metal, Stream};
@@ -258,6 +260,8 @@ pub(crate) struct Range {
     /// Its bottom level was built again into the same Metal object since: a top level built
     /// before then still names this copy, and traces the object's new triangles.
     stale: std::sync::atomic::AtomicBool,
+    /// The box of its triangles, once [`world`] has read them.
+    bounds: OnceLock<Option<[f32; 6]>>,
 }
 
 /// Why a hit may find no copy, counted on the CPU while the pool is on: instances that name a
@@ -407,7 +411,7 @@ fn write_copy(pool: &Pool, stream: &mut Stream, p: &Placed, unmapped: Handle) ->
             at
         }
     };
-    let range = Arc::new(Range { at, len, triangles: p.triangles, stale: std::sync::atomic::AtomicBool::new(false) });
+    let range = Arc::new(Range { at, len, triangles: p.triangles, stale: std::sync::atomic::AtomicBool::new(false), bounds: OnceLock::new() });
     let mut head = Vec::with_capacity(geometries as usize + 2);
     head.push(geometries as u32);
     let mut first = 0u64;
@@ -470,6 +474,8 @@ pub(crate) struct Built {
     compacted: Option<Arc<SizeSlot>>,
     /// Content hash of the last top-level build when `WINMAC_METAL_RT_SKIP_STATIC_TLAS=1`.
     tlas_hash: Option<[u8; 32]>,
+    /// A top level under `WINMAC_METAL_RT_WORLD`: its form with the merged world.
+    world: Option<Arc<world::Variant>>,
 }
 
 /// Where the instance array begins in a top level's own buffer of `capacity` instances
@@ -848,6 +854,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, compact: bool) {
                         places: from.places.clone(),
                         compacted: from.compacted.clone(),
                         tlas_hash: None,
+                        world: None,
                     })
                 };
                 if !from.shared {
@@ -919,9 +926,50 @@ fn fast_built(usage: u64, top: bool, fast: u8) -> u64 {
     if !top && usage & 16 == 0 && fast >= if usage & 1 != 0 { 2 } else { 1 } { usage | 2 } else { usage }
 }
 
+/// m2pro: [`usage`] of a build under `WINMAC_METAL_RT_GOOD_BUILD` = `good`: the full-quality build (0) in place of the fast
+/// one (2) for a bottom level that never updates (1), and (2) also in place of a refit-able one (1) until its first update:
+/// Metal gives refit-able structures the fast build's tree. City-like meshes on an M2 Pro, Metal alone: the same hits,
+/// rays a third shorter, builds 9 times longer. `updates`: this build is an update, or what stands there has been updated.
+fn good_built(usage: u64, top: bool, updates: bool, good: u8) -> u64 {
+    if top || usage & 16 != 0 || good == 0 {
+        usage
+    } else if usage & 1 != 0 {
+        if good >= 2 && !updates { 0 } else { usage }
+    } else {
+        0
+    }
+}
+
+/// The usage a job is built with ([`good_built`]); [`usage`] alone is what the title's size questions are answered for.
+fn build_usage(job: &Job) -> u64 {
+    let good = if cfg!(test) { 0 } else { crate::mac_switches::metal_rt_good_build() };
+    let asked = usage(job.flags, job.top);
+    if good == 0 || job.top {
+        return asked;
+    }
+    let updates = job.flags & 0x20 != 0 || (good >= 2 && asked & 1 != 0 && structure(job.dest).is_some_and(|s| !s.top && s.usage & 1 != 0));
+    good_built(asked, false, updates, good)
+}
+
+/// The standing bottom levels by how they were built: full quality, fast, refit-able; each its pieces and triangles.
+fn built_how() -> [[u64; 2]; 3] {
+    let mut n = [[0; 2]; 3];
+    for b in map_read().values().filter(|b| !b.top && !b.empty) {
+        let k = if b.usage & 1 != 0 { 2 } else if b.usage & 2 != 0 { 1 } else { 0 };
+        n[k][0] += 1;
+        n[k][1] += b.members;
+    }
+    n
+}
+
 /// `WINMAC_METAL_RT_TOP_REFIT`: at most so many refits of a top level in a row, then a full build (0: every build is full).
 fn top_refits() -> u32 {
     if test_switch(16) { 4 } else { crate::mac_switches::metal_rt_top_refit() }
+}
+
+/// New instances reuse old slots, which slows the rays until the next full build. Rebuild when that adds up to `limit`.
+fn needs_rebuild(debt: u32, limit: u32) -> bool {
+    limit > 0 && debt >= limit
 }
 
 /// The places the top level at `dest` is built with for `n` instances under [`top_refits`]: some room, so that a few more or
@@ -944,6 +992,9 @@ pub(crate) struct Places {
     now: Vec<[f32; 3]>,
     /// The places nobody has.
     free: Vec<u32>,
+    /// New instances since the last full build, and that count summed over every refit since.
+    added: u32,
+    debt: u32,
 }
 
 type Placed3 = (u64, [f32; 3], u32);
@@ -978,9 +1029,12 @@ fn lay_out(then: Option<(&Places, u32)>, instances: &[[u32; 16]], room: usize) -
         Some((then, _)) if then.now.len() != room => 1,
         None => 1,
         // (By size, so that the large ones, built in one frame when the title jumps, are not due in one frame again.)
-        Some((_, refits)) if refits >= top_refits() + (room as u32 >> 9) % 4 => 3,
+        Some((then, refits)) if refits >= top_refits() + (room as u32 >> 9) % 4 || needs_rebuild(then.debt, crate::mac_switches::metal_rt_top_refit_new()) => 3,
         Some((then, refits)) => match keep_places(then, &mut list, room) {
-            Some((now, free)) => return (Places { list, now, free }, Ok(refits + 1)),
+            Some((now, free, new)) => {
+                let added = then.added.saturating_add(new);
+                return (Places { list, now, free, added, debt: then.debt.saturating_add(added) }, Ok(refits + 1));
+            }
             None => 2,
         },
     };
@@ -994,7 +1048,42 @@ fn lay_out(then: Option<(&Places, u32)>, instances: &[[u32; 16]], room: usize) -
     for k in n..room {
         now.push(if n > 0 { now[(k - n) * n / (room - n)] } else { [0.0; 3] });
     }
-    (Places { list, now, free: (n as u32..room as u32).collect() }, Err(why))
+    (Places { list, now, free: (n as u32..room as u32).collect(), added: 0, debt: 0 }, Err(why))
+}
+
+#[cfg(test)]
+mod places_tests {
+    use super::*;
+
+    fn at(level: u32, x: f32) -> [u32; 16] {
+        let mut d = [0u32; 16];
+        (d[0], d[5], d[10], d[3]) = (1f32.to_bits(), 1f32.to_bits(), 1f32.to_bits(), x.to_bits());
+        (d[12], d[14]) = (0xFF << 24, level);
+        d
+    }
+
+    #[test]
+    fn moving_is_free_but_new_instances_count() {
+        let mut list: Vec<_> = (0..40).map(|i| at(0x1000 + i, 20.0 * i as f32)).collect();
+        let (p, how) = lay_out(None, &list, 64);
+        assert_eq!((how, p.added, p.debt), (Err(1), 0, 0));
+        // The switch is off in tests, so call keep_places directly.
+        for d in &mut list {
+            d[3] = (f32::from_bits(d[3]) + 0.4).to_bits();
+        }
+        let seen = |l: &[[u32; 16]]| l.iter().map(|d| (u64::from(d[14]), [f32::from_bits(d[3]), 0.0, 0.0], 0)).collect::<Vec<Placed3>>();
+        let mut moved = seen(&list);
+        assert_eq!(keep_places(&p, &mut moved, 64).map(|k| k.2), Some(0), "only moved");
+        list[7] = at(0x9000, 5.0);
+        let mut one = seen(&list);
+        assert_eq!(keep_places(&p, &mut one, 64).map(|k| k.2), Some(1), "one new instance");
+    }
+
+    #[test]
+    fn rebuilds_at_the_limit() {
+        assert!(!needs_rebuild(u32::MAX, 0), "0 is off");
+        assert!(!needs_rebuild(63, 64) && needs_rebuild(64, 64));
+    }
 }
 
 /// A hash for keys that are addresses and small numbers, made tens of thousands of times a frame.
@@ -1054,8 +1143,8 @@ impl<K: std::hash::Hash + Eq> Chains<K> {
     }
 }
 
-/// [`lay_out`] for a refit: fills in the places of `list`; every place's position now, and the free ones. None: too much is new.
-fn keep_places(then: &Places, list: &mut [Placed3], room: usize) -> Option<(Vec<[f32; 3]>, Vec<u32>)> {
+/// [`lay_out`] for a refit: fills in the places of `list`; every place's position now, the free ones, and how many are new. None: too much is new.
+fn keep_places(then: &Places, list: &mut [Placed3], room: usize) -> Option<(Vec<[f32; 3]>, Vec<u32>, u32)> {
     let old = &then.list;
     let had = |k: &usize| old[*k].2 != NONE;
     // Positions are the camera's: all that stands still moves by the same each frame. That is the middle of how far those
@@ -1107,7 +1196,8 @@ fn keep_places(then: &Places, list: &mut [Placed3], room: usize) -> Option<(Vec<
     }
     let mut free = then.free.clone();
     free.extend((0..old.len()).filter(|k| had(k) && !taken[*k]).map(|k| old[k].2));
-    TOP_REFITS[4].fetch_add(new.len() as u64, Ordering::Relaxed);
+    let added = new.len() as u32;
+    TOP_REFITS[4].fetch_add(u64::from(added), Ordering::Relaxed);
     for i in new {
         let near = (0..free.len()).min_by(|&a, &b| apart(&now[free[a] as usize], &list[i].1).total_cmp(&apart(&now[free[b] as usize], &list[i].1)))?;
         list[i].2 = free.swap_remove(near);
@@ -1115,7 +1205,7 @@ fn keep_places(then: &Places, list: &mut [Placed3], room: usize) -> Option<(Vec<
     for e in list.iter().filter(|e| e.2 != NONE) {
         now[e.2 as usize] = e.1;
     }
-    Some((now, free))
+    Some((now, free, added))
 }
 
 /// The title's index of an instance, 16 bits, goes into the top bytes of its ID and its contribution, both 24 bits:
@@ -1294,6 +1384,7 @@ pub(crate) fn copy_into(m: &Metal, stream: &mut Stream, dest: u64, source: u64, 
         places: from.places.clone(),
         compacted: None,
         tlas_hash: None,
+        world: None,
     });
     let displaced = {
         let mut m = map();
@@ -1874,10 +1965,134 @@ fn query_missing(descs: &mut [RtDesc], query: impl FnOnce(&mut [RtDesc]) -> bool
     true
 }
 
+// m2pro: `WINMAC_METAL_RT_KEEP_MB=<MiB>` (off by default): rehydrated bottom levels are kept by a key of their inputs
+// (geometry descriptions, transforms, the bytes of their vertex and index buffers: `crate::rt::repeat_key`), up to so many
+// MiB of structures and position copies, oldest out first. A rehydrate whose key is kept names the kept structure (shared,
+// as a copy's is: a later build at either address makes a new object) and is not built again. Counted on this M2 Pro while
+// driving: about half the rehydrated pieces, a third of their triangles, had been rehydrated before.
+fn keep_mb() -> u64 {
+    static MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MB.get_or_init(|| {
+        let mb = std::env::var("WINMAC_METAL_RT_KEEP_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0).min(4096);
+        if mb > 0 {
+            tracing::info!(mb, "WINMAC_METAL_RT_KEEP_MB: rehydrated bottom levels seen before are named, not built again");
+        }
+        mb
+    })
+}
+
+struct Keep {
+    by_key: std::collections::HashMap<[u8; 32], (Arc<Built>, u64)>,
+    order: std::collections::VecDeque<[u8; 32]>,
+    bytes: u64,
+    hits: u64,
+    misses: u64,
+    hit_triangles: u64,
+}
+static KEEP: Mutex<Option<Keep>> = Mutex::new(None);
+
+/// A clone of `b` named at a second address: a build at either makes a new object.
+fn shared_of(b: &Built) -> Arc<Built> {
+    Arc::new(Built {
+        object: b.object.clone(),
+        top: b.top,
+        empty: b.empty,
+        shared: true,
+        usage: b.usage,
+        data: b.data.clone(),
+        holds: b.holds.clone(),
+        members: b.members,
+        positions: b.positions.clone(),
+        ranges: b.ranges.clone(),
+        side: b.side.clone(),
+        shape: b.shape.clone(),
+        sizes: b.sizes,
+        updates: b.updates,
+        places: b.places.clone(),
+        compacted: b.compacted.clone(),
+        tlas_hash: None,
+        world: None,
+    })
+}
+
+/// Splits off the rehydrates whose structures are kept (published at once under their names); the rest are built, with
+/// the key of each bottom level to keep it under once built.
+fn keep_split(jobs: Vec<Job>, rehydrate: bool) -> (Vec<Job>, std::collections::HashMap<u64, [u8; 32]>) {
+    let mut keys = std::collections::HashMap::new();
+    if !rehydrate || keep_mb() == 0 {
+        return (jobs, keys);
+    }
+    let mut hits = Vec::new();
+    let mut rest = Vec::with_capacity(jobs.len());
+    let mut guard = KEEP.lock().unwrap_or_else(|e| e.into_inner());
+    let keep = guard.get_or_insert_with(|| Keep { by_key: Default::default(), order: Default::default(), bytes: 0, hits: 0, misses: 0, hit_triangles: 0 });
+    for job in jobs {
+        let key = if job.top || job.flags & 0x20 != 0 { None } else { crate::rt::repeat_key(&job) };
+        // Only a structure whose build has been handed to the GPU's queue: a list recorded but never submitted, or
+        // submitted after this one, would leave its object unbuilt here.
+        let ready = key.and_then(|k| keep.by_key.get(&k)).filter(|(b, _)| b.object.submitted.load(Ordering::Relaxed));
+        match ready.map(|(b, _)| b.clone()) {
+            Some(b) => {
+                keep.hits += 1;
+                keep.hit_triangles += b.members;
+                count(C_REHYDRATES, 1);
+                hits.push((job.dest, Some(shared_of(&b))));
+            }
+            None => {
+                if let Some(k) = key {
+                    keep.misses += 1;
+                    keys.insert(job.dest, k);
+                }
+                rest.push(job);
+            }
+        }
+    }
+    if (keep.hits + keep.misses) % 2000 < hits.len() as u64 + keys.len() as u64 {
+        tracing::info!(hits = keep.hits, misses = keep.misses, hit_triangles = keep.hit_triangles, kept = keep.by_key.len(),
+            mib = keep.bytes >> 20, "WINMAC_METAL_RT_KEEP_MB: rehydrates named from kept structures so far");
+    }
+    drop(guard);
+    publish_batch(&mut hits);
+    (rest, keys)
+}
+
+/// Keeps the bottom levels just built under their keys (each named as a shared clone from now on), oldest out past the budget.
+fn keep_store(pending: &mut [(u64, Option<Arc<Built>>)], keys: &std::collections::HashMap<u64, [u8; 32]>) {
+    if keys.is_empty() {
+        return;
+    }
+    let budget = keep_mb() << 20;
+    let mut dropped: Vec<Arc<Built>> = Vec::new();
+    let mut guard = KEEP.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(keep) = guard.as_mut() else { return };
+    for (dest, built) in pending.iter_mut() {
+        let (Some(b), Some(k)) = (built.as_ref(), keys.get(dest)) else { continue };
+        if b.top || b.empty || keep.by_key.contains_key(k) {
+            continue;
+        }
+        let shared = shared_of(b);
+        let bytes = b.sizes[0] + b.positions.as_ref().map_or(0, |r| r.len);
+        keep.by_key.insert(*k, (shared.clone(), bytes));
+        keep.order.push_back(*k);
+        keep.bytes += bytes;
+        *built = Some(shared);
+        while keep.bytes > budget {
+            let Some(old) = keep.order.pop_front() else { break };
+            if let Some((b, n)) = keep.by_key.remove(&old) {
+                keep.bytes -= n;
+                dropped.push(b);
+            }
+        }
+    }
+    drop(guard);
+    drop(dropped); // outside the lock: a last handle may release its Metal object
+}
+
 /// Records `jobs` into `stream` in their order, and maps what they build. Returns what the
 /// commands name. Inside `memory::collecting`, the title memory the builds read is pinned
 /// with the stream.
 pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydrate: bool) -> Vec<Kept> {
+    let (jobs, keep_keys) = keep_split(jobs, rehydrate);
     let mut kept = Vec::new();
     // Title memory that is no longer mapped when the list is submitted resolves to this
     // buffer (`memory::resolve`); the library builds a geometry that names it with no
@@ -1986,7 +2201,7 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
         .iter()
         .filter(|p| p.job.top || p.triangles > 0)
         .map(|p| {
-            let usage = usage(p.job.flags, p.job.top);
+            let usage = build_usage(&p.job);
             let mut desc = RtDesc {
                 top: u64::from(p.job.top),
                 count: if p.job.top { top_room(p.job.dest, p.job.instances.len()).max(1) as u64 } else { p.words.len() as u64 },
@@ -2081,6 +2296,7 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
                 places: None,
                 compacted: None,
                 tlas_hash: None,
+                world: None,
             });
             pending.push((job.dest, Some(built)));
             continue;
@@ -2183,11 +2399,12 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
             let (how, scratch) = if refits.is_some() { (RT_REFIT, desc.refit_scratch.max(256)) } else { (0, desc.scratch) };
             stream.build_top(object.handle, desc.usage | how, scratch, (data.handle, records_at(n as usize) as u64), (data.handle, COUNT_AT as u64), n.max(1));
             count(C_TOPS, 1);
+            let world = if crate::mac_switches::metal_rt_world() { super::metal().and_then(|m| world::variant(m, stream, &job, usage(job.flags, true))) } else { None };
             let built = Arc::new(Built {
                 object, top: true, empty: false, shared: false, usage: desc.usage,
                 data: Some(data), holds, members: n, positions: None, ranges, side,
                 shape: Vec::new(), sizes: [desc.size, desc.scratch, desc.refit_scratch],
-                updates: refits.unwrap_or(0), places: laid.map(|l| Arc::new(l.0)), compacted: None, tlas_hash,
+                updates: refits.unwrap_or(0), places: laid.map(|l| Arc::new(l.0)), compacted: None, tlas_hash, world,
             });
             if let Some(view) = view {
                 stream.rt_view(built.object.handle, None, VIEW_SIZE, view);
@@ -2220,7 +2437,7 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
             let compacted = compacted.or_else(|| standing_slot.clone().filter(|_| refit));
             count(C_BOTTOMS, 1);
             count(C_TRIANGLES, triangles);
-            Arc::new(Built { object, top: false, empty: false, shared: false, usage: desc.usage, data: None, holds: Vec::new(), members: triangles, positions: copy, ranges: Vec::new(), side: None, shape, sizes: [desc.size, desc.scratch, desc.refit_scratch], updates, places: None, compacted, tlas_hash: None })
+            Arc::new(Built { object, top: false, empty: false, shared: false, usage: desc.usage, data: None, holds: Vec::new(), members: triangles, positions: copy, ranges: Vec::new(), side: None, shape, sizes: [desc.size, desc.scratch, desc.refit_scratch], updates, places: None, compacted, tlas_hash: None, world: None })
         };
         if rehydrate {
             count(C_REHYDRATES, 1);
@@ -2234,6 +2451,7 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
     for (src, dst, bytes) in pending_side_copies {
         stream.copy(src, dst, bytes);
     }
+    keep_store(&mut pending, &keep_keys);
     publish_batch(&mut pending);
     kept
 }
@@ -2393,6 +2611,7 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
         data.write(array + 4 * place, &[NONE]);
     }
     stats.publish(job.dest, n as u64);
+    scene_note(job.dest, room, &data, &ranges);
     // The view shows the scene's top level: the title builds several a frame (in the night
     // scene five: two of the scene, of 2,887 and 851 instances, one whose 70 instances are
     // all of packed geometry, and last two of one instance each), so the newest is not it.
@@ -2404,6 +2623,93 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
     count(C_UNBUILT, unbuilt);
     count(C_NULL, null);
     Some((data, holds, view, ranges))
+}
+
+/// m2pro: `WINMAC_METAL_RT_DUMP=<directory>` (a diagnostic, off unless set; needs the positions' pool): every
+/// `WINMAC_METAL_RT_DUMP_EVERY` seconds (30), at most `WINMAC_METAL_RT_DUMP_MOST` times (8), the scene rays are traced in
+/// is written to `scene-<n>.bin`, to time structures over it outside the game. Game geometry: it stays on this Mac.
+/// Little-endian words: "RTSC", version 1, tops T, bottoms B; B times (pool offset, usage, updates, bytes); T times
+/// (instances n, n [`Record`]s of 72 bytes, n pool offsets); then each bottom's copy in the pool, in the table's order.
+struct SceneDump {
+    began: Option<Instant>,
+    last: Instant,
+    written: u32,
+    /// By the address built at: the records and pool offsets, and the copies they name, held until written.
+    tops: BTreeMap<u64, (Vec<u8>, Vec<Arc<Range>>)>,
+}
+static SCENE: Mutex<Option<SceneDump>> = Mutex::new(None);
+
+fn scene_dir() -> Option<&'static str> {
+    static DIR: OnceLock<Option<String>> = OnceLock::new();
+    DIR.get_or_init(|| std::env::var("WINMAC_METAL_RT_DUMP").ok().filter(|d| !d.trim().is_empty())).as_deref()
+}
+
+fn scene_number(name: &str, default: u64) -> u64 {
+    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+}
+
+/// A top level just written: noted while a dump collects.
+fn scene_note(dest: u64, room: usize, data: &Buffer, ranges: &[Arc<Range>]) {
+    if scene_dir().is_none() {
+        return;
+    }
+    let mut scene = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(d) = scene.as_mut().filter(|d| d.began.is_some_and(|at| at.elapsed() < Duration::from_millis(400))) else { return };
+    let mut bytes = (room as u32).to_le_bytes().to_vec();
+    for (at, len) in [(records_at(room), room * size_of::<Record>()), (array_at(room), 4 * room)] {
+        assert!(at + len <= data.len);
+        // SAFETY: inside the buffer's shared bytes, which `instances` has just written and nothing writes again.
+        bytes.extend_from_slice(unsafe { std::slice::from_raw_parts((data.cpu as *const u8).add(at), len) });
+    }
+    d.tops.insert(dest, (bytes, ranges.to_vec()));
+}
+
+/// Starts a dump when one is due, and writes it a second later, when the GPU has written the copies it names.
+fn scene_tick() {
+    let Some(dir) = scene_dir() else { return };
+    let mut scene = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let d = scene.get_or_insert_with(|| SceneDump { began: None, last: Instant::now(), written: 0, tops: BTreeMap::new() });
+    let Some(began) = d.began else {
+        if u64::from(d.written) < scene_number("WINMAC_METAL_RT_DUMP_MOST", 8) && d.last.elapsed().as_secs() >= scene_number("WINMAC_METAL_RT_DUMP_EVERY", 30) {
+            d.began = Some(Instant::now());
+        }
+        return;
+    };
+    if began.elapsed() < Duration::from_secs(1) {
+        return;
+    }
+    d.began = None;
+    d.last = Instant::now();
+    let tops = std::mem::take(&mut d.tops);
+    let (Some(p), false) = (pool(), tops.values().all(|t| t.1.len() < 200)) else { return }; // the menu, or no world yet
+    let n = d.written;
+    d.written += 1;
+    drop(scene);
+    let how: BTreeMap<u64, (u64, u32)> = map_read().values().filter_map(|b| Some((b.positions.as_ref()?.at, (b.usage, b.updates)))).collect();
+    let bottoms: BTreeMap<u64, u64> = tops.values().flat_map(|t| &t.1).map(|r| (r.at, r.len)).collect();
+    let mut out = b"RTSC".to_vec();
+    for w in [1, tops.len() as u32, bottoms.len() as u32] {
+        out.extend(w.to_le_bytes());
+    }
+    for (at, len) in &bottoms {
+        let (usage, updates) = how.get(at).copied().unwrap_or((u64::from(NONE), 0));
+        for w in [*at as u32, usage as u32, updates, *len as u32] {
+            out.extend(w.to_le_bytes());
+        }
+    }
+    for (bytes, _) in tops.values() {
+        out.extend_from_slice(bytes);
+    }
+    for (at, len) in &bottoms {
+        assert!(at + len <= p.size);
+        // SAFETY: inside the pool; `tops` holds the copy's range, so no other copy is written there.
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(p.buffer.at.add(*at as usize), *len as usize) });
+    }
+    let path = format!("{}/scene-{n}.bin", dir.trim_end_matches(['/', '\\']));
+    std::thread::spawn(move || match std::fs::write(&path, &out) {
+        Ok(()) => tracing::info!(path, mib = out.len() >> 20, "WINMAC_METAL_RT_DUMP: scene written"),
+        Err(e) => tracing::warn!(path, %e, "WINMAC_METAL_RT_DUMP: the scene could not be written"),
+    });
 }
 
 /// The top levels built since the counters' last line, by name: builds, the instances of the
@@ -2654,6 +2960,20 @@ pub(crate) fn top_for_heap(title: u64) -> Option<(u64, Kept)> {
 /// the address the view names, and to the empty one (no view, or nothing built there).
 static TRACED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// [`traced`] for a slot of the merged world (`winmac_shader::emit::queries::SLOT_WORLD`): the header of the form with it of the
+/// top level the view names, and its table; the empty top level's where there is none.
+pub(crate) fn traced_world(title: Option<u64>, miss: bool) -> Option<(u64, u64, Option<Kept>)> {
+    if !miss
+        && let Some(built) = title.and_then(structure).filter(|b| b.top)
+        && let Some(w) = built.world.clone()
+    {
+        TRACED[0].fetch_add(1, Ordering::Relaxed);
+        return Some((w.header(), w.table, Some(Kept::Built(built))));
+    }
+    TRACED[1].fetch_add(1, Ordering::Relaxed);
+    empty_header().map(|h| (h, h, None))
+}
+
 /// Stage 5: the GPU address a replacement's structure slot
 /// `t248+k space1` is given for the title's structure view that names `title`: the header of
 /// the Metal top level built there, with what the list must keep while its dispatch may run;
@@ -2703,6 +3023,7 @@ pub(crate) fn tick() {
         return;
     }
     settle();
+    scene_tick();
     static LAST: Mutex<Option<(Instant, Vec<u64>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
@@ -2719,6 +3040,12 @@ pub(crate) fn tick() {
         let named: Vec<String> = Refusal::ALL.iter().enumerate().filter(|(i, _)| c[base + i] > 0).map(|(i, r)| format!("{} {}", r.name(), c[base + i])).collect();
         if named.is_empty() { "none".to_owned() } else { named.join(", ") }
     };
+    world::say();
+    let [good, fast, moving] = built_how();
+    tracing::info!(
+        "metal rt: standing bottom levels (pieces/triangles): full quality {}/{}, fast {}/{}, refit-able {}/{}",
+        good[0], good[1], fast[0], fast[1], moving[0], moving[1]
+    );
     tracing::info!(
         "metal rt: builds: bottom {} (+{}), top {} (+{}); of them updates built in full {}, of rehydrates {}, into the object standing {}; \
          refused: {}; instances {} (+{}): {} name no built bottom level (+{}), {} name none; \
@@ -2998,6 +3325,16 @@ mod tests {
         assert_eq!(usage_with(8, false, 3), 16, "3: a static bottom level, whatever the title asked");
         assert_eq!(usage_with(0, false, 3), 16);
         assert_eq!(usage_with(1 | 4, false, 3), 0, "one the title updates keeps its build");
+    }
+
+    #[test]
+    fn good_build_spares_tops_and_what_has_been_updated() {
+        for (usage, top, updates, good, want) in [
+            (2, false, false, 0, 2), (2, false, false, 1, 0), (0, false, false, 1, 0), (1, false, false, 1, 1), (1, false, false, 2, 0),
+            (1, false, true, 2, 1), (3, false, true, 2, 3), (2, true, false, 2, 2), (16, false, false, 2, 16),
+        ] {
+            assert_eq!(good_built(usage, top, updates, good), want, "usage {usage} top {top} updates {updates} good {good}");
+        }
     }
 
     #[test]

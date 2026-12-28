@@ -850,6 +850,13 @@ pub(crate) fn structure_view(host: &HostShader, slot: u8) -> Option<(u8, u32)> {
     host.user_data.iter().find(|u| u.root == root).map(|u| (u.slot, u.dword))
 }
 
+/// For a program's root SRV `t<slot> space1` that is the table of the merged world
+/// (`winmac_shader::emit::queries::SLOT_WORLD`): its structure view, as [`structure_view`].
+pub(crate) fn world_view(host: &HostShader, slot: u8) -> Option<(u8, u32)> {
+    let k = slot.checked_sub(winmac_shader::emit::queries::SLOT_WORLD).filter(|k| *k < RTAS_VIEWS)?;
+    structure_view(host, SLOT_RTAS + k)
+}
+
 /// What a replaced program's root UAV `u<slot> space1` is, where it is one of the positions'
 /// (`SLOT_INSTANCES`, `SLOT_POOL` and the counters).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

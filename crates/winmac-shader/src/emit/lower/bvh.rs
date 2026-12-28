@@ -84,6 +84,14 @@ struct Ray {
     inv: [V; 3],
 }
 
+/// The slot of a structure that is the merged world's ([`crate::emit::queries::SLOT_WORLD`]).
+fn world_of(s: crate::emit::queries::Structure) -> Option<u8> {
+    match s {
+        crate::emit::queries::Structure::Table { k, world: true, .. } => Some(k),
+        _ => None,
+    }
+}
+
 impl Lower<'_> {
     pub(super) fn bvh(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
         let Fields::Image {
@@ -264,7 +272,7 @@ impl Lower<'_> {
     fn query_structure(&mut self, structure: crate::emit::queries::Structure) -> Result<V, Why> {
         use crate::emit::queries::{SLOT_STRUCTURE, Structure, USER_STRUCTURE};
         match structure {
-            Structure::Table { k, slot, dword } => {
+            Structure::Table { k, slot, dword, world } => {
                 let free = self.x.native.layout.iter().map(|rp| u32::from(rp.user_data) + rp.sgprs).max().unwrap_or(0);
                 let index = free + 4 + u32::from(k);
                 self.user_reads.insert(
@@ -272,6 +280,9 @@ impl Lower<'_> {
                     UserData { index, slot, root: RootType::Other(USER_STRUCTURE + u32::from(k)), dword },
                 );
                 self.s.user_data = self.s.user_data.max(index + 1);
+                if world {
+                    self.s.root_srv_handle(crate::emit::queries::SLOT_WORLD + k);
+                }
                 Ok(self.s.structure_handle(SLOT_STRUCTURE + k))
             }
             Structure::Heap { load } => {
@@ -484,6 +495,9 @@ impl Lower<'_> {
             None => self.s.m.i32(0),
             Some(reg) => {
                 let x = read(self, reg)?;
+                if world_of(q.structure).is_some() && ![0, 2].map(|k| self.s.m.i32(k)).contains(&x) {
+                    return Err("a merged world's query with flags not known here");
+                }
                 let valid_bits = self.s.m.i32(0x3FF);
                 self.s.m.bin(self.cur, Bin::And, x, valid_bits)
             }
@@ -544,6 +558,36 @@ impl Lower<'_> {
         Ok(())
     }
 
+    /// `dwords` from dword `first` of the entry of a query's hit in the merged world's table ([`SLOT_WORLD`]): of its candidate, or
+    /// of what it committed (the table's first entry where it committed nothing: a read that stays inside).
+    ///
+    /// [`SLOT_WORLD`]: crate::emit::queries::SLOT_WORLD
+    fn world_entry(&mut self, block: usize, rq: V, candidate: bool, k: u8, first: u32, dwords: u8) -> Vec<V> {
+        use super::Attr;
+        use crate::emit::queries::{SLOT_WORLD, WORLD_ENTRY};
+        let i32t = self.s.t.i32;
+        let table = self.s.root_srv_handle(SLOT_WORLD + k);
+        let state = |l: &mut Self, opcode: u32| l.s.op(block, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, opcode, &[rq]);
+        let (base, geometry) = (state(self, if candidate { 214 } else { 215 }), state(self, if candidate { 203 } else { 209 }));
+        let mut entry = self.s.m.bin(block, Bin::Add, base, geometry);
+        if !candidate {
+            let (status, one, zero) = (state(self, 184), self.s.m.i32(1), self.s.m.i32(0));
+            let hit = self.s.m.cmp(block, pred::EQ, status, one);
+            entry = self.s.m.select(block, hit, entry, zero);
+        }
+        let (size, skip) = (self.s.m.i32(WORLD_ENTRY), self.s.m.i32(4 * first));
+        let at = self.s.m.bin(block, Bin::Mul, entry, size);
+        let at = self.s.m.bin(block, Bin::Add, at, skip);
+        let (u, mask, align) = (self.s.m.undef(i32t), self.s.m.i8((1u8 << dwords) - 1), self.s.m.i32(4));
+        let r = self.raw_buffer_load(block, &[table, at, u, mask, align]);
+        (0..u32::from(dwords))
+            .map(|j| {
+                let x = self.s.m.extract(block, r, j);
+                self.s.m.cast(block, Cast::Bitcast, x, i32t)
+            })
+            .collect()
+    }
+
     /// The ID (202, 208) or the contribution (214, 215) of a query's instance: 24 bits, with [`super::super::ray_places`] under
     /// half of the title's index.
     fn instance_word(&mut self, block: usize, rq: V, opcode: u32) -> V {
@@ -588,20 +632,48 @@ impl Lower<'_> {
             None => live,
         };
         let at = self.begin_guarded(Some(stepped));
-        let c0 = self.cur;
+        let world = world_of(q.structure);
+        let mut c0 = self.cur;
+        if world.is_some() {
+            // (A loop: a triangle of an object that is gone, or that the ray's mask leaves out, is stepped over here.)
+            let step = self.s.m.new_block();
+            self.s.m.terminate(c0, Term::Br(step));
+            c0 = step;
+        }
         let more = self.s.op(c0, "rayQuery_Proceed.i1", Attr::NoUnwind, i1t, 180, &[rq]);
-        let (cand, last, join) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+        let (mut cand, last, join) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
         self.s.m.terminate(c0, Term::CondBr(more, cand, last));
         let (x0, x1) = (self.s.m.i8(0), self.s.m.i8(1));
         // The candidate: t, the facing, the barycentrics, the instance's
         // contribution.
         let t_c = self.s.op(cand, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 199, &[rq]);
-        let front_c = self.s.op(cand, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1t, 191, &[rq]);
+        let mut front_c = self.s.op(cand, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1t, 191, &[rq]);
         let u_c = self.s.op(cand, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, 193, &[rq, x0]);
         let v_c = self.s.op(cand, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, 193, &[rq, x1]);
-        let n_c = self.instance_word(cand, rq, 214);
-        let g_c = self.s.op(cand, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 203, &[rq]);
         let p_c = self.s.op(cand, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 204, &[rq]);
+        let (n_c, g_c) = match world {
+            None => (
+                self.instance_word(cand, rq, 214),
+                self.s.op(cand, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 203, &[rq]),
+            ),
+            Some(k) => {
+                let crate::ir::sites::Mask::Fixed(mask) = c.mask else {
+                    return Err("a merged world's query with a mask not known here");
+                };
+                let e = self.world_entry(cand, rq, true, k, 0, 4);
+                let (zero, index) = (self.s.m.i32(0), self.s.m.i32(0x7FFF_FFFF));
+                let mirrored = self.s.m.cmp(cand, pred::SLT, e[2], zero);
+                front_c = self.s.m.bin(cand, Bin::Xor, front_c, mirrored);
+                let g = self.s.m.bin(cand, Bin::And, e[2], index);
+                let mask = self.s.m.i32(u32::from(mask) << 24);
+                let met = self.s.m.bin(cand, Bin::And, e[3], mask);
+                let met = self.s.m.cmp(cand, pred::NE, met, zero);
+                let seen = self.s.m.new_block();
+                self.s.m.terminate(cand, Term::CondBr(met, seen, c0));
+                cand = seen;
+                (e[0], g)
+            }
+        };
         self.s.m.terminate(cand, Term::Br(join));
         // No candidate: the committed hit, where it is nearer than the
         // walk's extent (an opaque triangle the host committed itself).
@@ -612,8 +684,14 @@ impl Lower<'_> {
         let front_l = self.s.op(last, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1t, 192, &[rq]);
         let u_l = self.s.op(last, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, 194, &[rq, x0]);
         let v_l = self.s.op(last, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, 194, &[rq, x1]);
-        let n_l = self.instance_word(last, rq, 215);
-        let g_l = self.s.op(last, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, &[rq]);
+        // (Of the merged world the host commits nothing itself: no lane reads these there.)
+        let (n_l, g_l) = match world {
+            None => (
+                self.instance_word(last, rq, 215),
+                self.s.op(last, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, &[rq]),
+            ),
+            Some(_) => (self.s.m.i32(0), self.s.m.i32(0)),
+        };
         let p_l = self.s.op(last, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 210, &[rq]);
         let nearer = self.s.m.cmp(last, pred::OLT, t_l, extent);
         let unseen = self.s.m.bin(last, Bin::And, hit, nearer);
@@ -739,11 +817,65 @@ impl Lower<'_> {
         Ok(())
     }
 
+    /// The global load `inst` where a query answers it
+    /// (`Options::ray_queries`): a field of the hit a walk committed or of a
+    /// candidate, through the node pointer it left, or the root pointer of a
+    /// traced structure. `None`: a load of memory.
+    pub(super) fn query_load(&mut self, inst: &Inst, b: usize, i: usize) -> Option<Result<(), Why>> {
+        use crate::ir::sites::Field;
+        let plan = crate::emit::queries::current()?;
+        let at = inst.machine.offset;
+        // A candidate's, inside its walk's own loop.
+        if let Some((q, field)) = plan.queries.iter().find_map(|q| {
+            let inside = q.query.candidates.as_ref().and_then(|c| c.fields.iter().find(|f| f.0 == at));
+            inside.map(|f| (q.query.at, f.1))
+        }) {
+            return Some(self.query_field(inst, &[(q, 0)], field, true, None, b, i));
+        }
+        // The committed hit's: of each query that names the load. More
+        // than one (walks that share the code after them) are told
+        // apart per lane by the node pointer the address is made of.
+        let of: Vec<(usize, u32, Field)> = plan
+            .queries
+            .iter()
+            .filter_map(|q| q.query.fields.iter().find(|f| f.0 == at).map(|f| (q.query.at, q.id, f.1)))
+            .collect();
+        let Some(&(_, _, field)) = of.first() else {
+            return plan.roots.contains(&at).then(|| self.query_root(inst, b, i));
+        };
+        if of.iter().any(|o| o.2 != field) {
+            return Some(Err("a load that is different fields of two queries' hits"));
+        }
+        let queries: Vec<(usize, u32)> = of.iter().map(|o| (o.0, o.1)).collect();
+        let pointer = plan.pointers.iter().find(|x| x.0 == at).map(|x| x.1);
+        // (The bottom level's address is 0 whichever query, and so
+        // are a node's order bytes and a bottom level's frame.)
+        let fixed = matches!(field, Field::InstanceBase | Field::TriangleOrder | Field::BottomFrame);
+        if queries.len() > 1 && pointer.is_none() && !fixed {
+            #[cfg(test)]
+            eprintln!("field {:?} at {:#x} is of queries {:x?} with no pointer", field, at, queries);
+            return Some(Err("a committed field of more than one query with no pointer to tell them by"));
+        }
+        Some(self.query_field(inst, &queries, field, false, pointer, b, i))
+    }
+
+    /// A lane's load of the root pointer of a structure a query traces: 1,
+    /// as for the scalar load of it (`smem`).
+    fn query_root(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
+        let Fields::Flat { dst: Some(Operand::Vector { reg, .. }), .. } = inst.fields else {
+            return Err("a global load result");
+        };
+        let guard = self.guard(b, i)?;
+        let one = self.s.m.i32(1);
+        self.write(inst, Reg::V(reg), one, guard);
+        Ok(())
+    }
+
     /// A load, after a walk taken as a query, of a field of the committed
     /// hit (`ir::sites::Field`): the query's committed field. The load ran
     /// where the walk left a node pointer, a hit; on a miss the code does
     /// not use what it reads.
-    pub(super) fn query_field(
+    fn query_field(
         &mut self,
         inst: &Inst,
         queries: &[(usize, u32)],
@@ -788,10 +920,30 @@ impl Lower<'_> {
         let f32t = self.s.t.f32;
         // The dwords of the field of the committed hit (`false`) or of the
         // candidate, of the query `rq` whose structure is view `k`.
-        let of = |l: &mut Self, candidate: bool, rq: V, k: Option<u8>| -> Vec<V> {
+        let of = |l: &mut Self, candidate: bool, rq: V, (k, world): (Option<u8>, bool)| -> Vec<V> {
             let c = l.cur;
             let state = |l: &mut Self, opcode: u32| l.s.op(l.cur, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, opcode, &[rq]);
+            // Of the merged world: from the hit's entry in its table.
+            let entry = |l: &mut Self, dword: u32| l.world_entry(l.cur, rq, candidate, k.expect("a table's structure"), dword, 1)[0];
+            let low = |l: &mut Self, x: V, bits: u32| {
+                let m = l.s.m.i32(bits);
+                l.s.m.bin(l.cur, Bin::And, x, m)
+            };
             match field {
+                Field::InstanceIndex if world => vec![entry(l, 1)],
+                Field::InstanceId if world => {
+                    let x = entry(l, 3);
+                    vec![low(l, x, 0x00FF_FFFF)]
+                }
+                Field::InstanceContribution if world => vec![entry(l, 0)],
+                Field::TriangleGeometry if world => {
+                    let g = entry(l, 2);
+                    let (g, eight) = (low(l, g, 0x7FFF_FFFF), l.s.m.i32(8));
+                    vec![l.s.m.bin(c, Bin::Shl, g, eight)]
+                }
+                Field::InstanceTransform(row) if world => {
+                    l.world_entry(c, rq, candidate, k.expect("a table's structure"), 4 + 4 * u32::from(row), 4)
+                }
                 Field::InstanceBase => vec![l.s.m.i32(0)],
                 // CommittedInstanceIndex / CandidateInstanceIndex; or the title's index out of the top bytes of the two below.
                 Field::InstanceIndex if super::super::ray_places() => {
@@ -847,8 +999,12 @@ impl Lower<'_> {
                     let k = k.expect("triangle vertices require a table structure");
                     let instances = l.s.root_uav_handle(SLOT_INSTANCES + k, false);
                     let pool = l.s.root_uav_handle(SLOT_POOL, false);
-                    let instance = state(l, if candidate { 201 } else { 207 });
-                    let geometry = state(l, if candidate { 203 } else { 209 });
+                    let (instance, geometry) = if world {
+                        let e = l.world_entry(l.cur, rq, candidate, k, 0, 4);
+                        (e[1], low(l, e[2], 0x7FFF_FFFF))
+                    } else {
+                        (state(l, if candidate { 201 } else { 207 }), state(l, if candidate { 203 } else { 209 }))
+                    };
                     let primitive = state(l, if candidate { 204 } else { 210 });
                     let (zero, four) = (l.s.m.i32(0), l.s.m.i32(4));
                     let at = l.s.m.bin(l.cur, Bin::Mul, instance, four);
@@ -899,16 +1055,16 @@ impl Lower<'_> {
             }
         };
         // The structure view of each query (`None` for a heap-indexed view).
-        let view = |at: usize| -> Option<u8> {
-            crate::emit::queries::current().and_then(|plan| {
-                plan.queries.iter().find(|q| q.query.at == at).and_then(|q| match q.structure {
-                    crate::emit::queries::Structure::Table { k, .. } => Some(k),
-                    crate::emit::queries::Structure::Heap { .. } => None,
+        let view = |at: usize| -> (Option<u8>, bool) {
+            crate::emit::queries::current().map_or((None, false), |plan| {
+                plan.queries.iter().find(|q| q.query.at == at).map_or((None, false), |q| match q.structure {
+                    crate::emit::queries::Structure::Table { k, world, .. } => (Some(k), world),
+                    crate::emit::queries::Structure::Heap { .. } => (None, false),
                 })
             })
         };
-        let views: Vec<Option<u8>> = queries.iter().map(|q| view(q.0)).collect();
-        if field == Field::TriangleVertex && views.iter().any(Option::is_none) {
+        let views: Vec<(Option<u8>, bool)> = queries.iter().map(|q| view(q.0)).collect();
+        if field == Field::TriangleVertex && views.iter().any(|v| v.0.is_none()) {
             return Err("triangle vertices from a heap structure");
         }
         let zeros = |l: &mut Self, xs: &[V]| -> Vec<(V, V)> {

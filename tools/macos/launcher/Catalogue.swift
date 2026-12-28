@@ -133,14 +133,25 @@ struct Catalogue {
 enum SettingsTab: String, CaseIterable, Identifiable {
     case picture = "Picture", world = "World", effects = "Effects", speed = "Speed and memory", game = "While you play"
     // m2pro: our own tabs.
-    case advanced = "Advanced graphics", zverdvd = "ZverDVD + rays"
+    case advanced = "Advanced graphics", rays = "Rays", zverdvd = "ZverDVD"
     var id: String { rawValue }
 
     private static let pictureKeys = ["WINMAC_OUTPUT", "WINMAC_UPSCALER_MODE", "WINMAC_FRAME_RATE", "WINMAC_FIDELITYFX_METALFX", "RAYS", "WINMAC_COMPUTE_PACK",
-                                  "WINMAC_BVH_BRANCH", "RAYS_PLUS", "WINMAC_METALFX_FG", "WINMAC_METALFX_FG_CLEAN", "WINMAC_CONSOLE",
+                                  "WINMAC_BVH_BRANCH", "RAYS_PLUS", "WINMAC_METALFX_FG", "WINMAC_METALFX_FG_CLEAN", "WINMAC_METALFX_FG_EVEN", "WINMAC_METALFX_FG_ZVD_EDGE", "WINMAC_METALFX_FG_ZVD_RIM", "WINMAC_METALFX_FG_DUCK_GUARD", "WINMAC_METALFX_FG_DUCK_FLOW", "WINMAC_CONSOLE",
                                   "WINMAC_HDR", "WINMAC_HDR_SCENE_WHITE", "WINMAC_HDR_SHADOWS", "WINMAC_METAL_ASPECT_16_9", "WINMAC_METAL_PRESENT_FILTER", "WINMAC_METAL_RETINA"]
     private static let gameKeys = ["WINMAC_SETTINGS_MENU", "WINMAC_METAL_FPS_OVERLAY", "WINMAC_METAL_HUD_SCALE"]
     private static let speedKeys = ["WINMAC_WINE_RUNTIME", "WINMAC_SET", "WINMAC_PREWARM"]
+    private static let rayShadows = "WINMAC_GXML_rtDynamicShadows"
+    // m2pro: the Rays tab in groups; a group's heading shows above its first option.
+    private static let rayGroups: [(String, [String])] = [
+        ("Indoor sky fix (M1/M2)", ["WINMAC_MTL4_RT_M3", "WINMAC_MTL4_RT_M3_LEAN"]),
+        ("Ray structures", ["WINMAC_METAL_RT_WORLD", "WINMAC_METAL_RT_FAST_BUILD", "WINMAC_METAL_RT_KEEP_MB"]),
+        ("The game's ray quality", ["WINMAC_LIGHTING_QUALITY", "WINMAC_TITLE_GI", rayShadows]),
+        ("Diagnostics and older fixes", ["WINMAC_TITLE_DUMP", "WINMAC_MTL4_RT_SYNC", "WINMAC_MTL4_RT_SIZE_DIRECT", "WINMAC_METAL_RT_ASK_PERCENT", "WINMAC_ARM64_MSC"]),
+        ("Tried here, not recommended on M2", ["WINMAC_METAL_RT_GOOD_BUILD", "WINMAC_METAL_RT_FAST_TRACE", "WINMAC_METAL_RT_TOP_REFIT", "WINMAC_METAL_RT_SKIP_STATIC_TLAS"]),
+    ]
+    private static let rayKeys = rayGroups.flatMap { $0.1 }
+    static let headings = Dictionary(uniqueKeysWithValues: rayGroups.map { ($0.1[0], $0.0) })
 
     var options: [Option] {
         let all = Dictionary(uniqueKeysWithValues: allOptions.map { ($0.id, $0) })
@@ -148,10 +159,11 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .picture: return Self.pictureKeys.compactMap { all[$0] }
         case .world: return winmacWorld
         case .effects: return screenEffects
-        case .speed: return Self.speedKeys.compactMap { all[$0] } + memoryOptions.filter { !Self.speedKeys.contains($0.id) }
+        case .speed: return Self.speedKeys.compactMap { all[$0] } + m2Options + memoryOptions.filter { !Self.speedKeys.contains($0.id) }
         case .game: return Self.gameKeys.compactMap { all[$0] }
-        case .advanced: return advancedGraphics
-        case .zverdvd: return zverdvdOptions + rayOptions
+        case .advanced: return advancedGraphics.filter { $0.id != Self.rayShadows }
+        case .rays: return Self.rayKeys.compactMap { all[$0] }
+        case .zverdvd: return zverdvdOptions
         }
     }
 
@@ -196,6 +208,8 @@ extension Settings {
         if key == wineRuntime.id { return "Needs macOS 27." }
         if key.hasPrefix("WINMAC_METALFX_FG") {
             if !Self.frameGeneration { return "Needs macOS 26." }
+            if key.hasPrefix("WINMAC_METALFX_FG_ZVD"), values["WINMAC_METALFX_FG"] != "mvfg" { return "Works with the ZverDVD generator." }
+            if key.hasPrefix("WINMAC_METALFX_FG_DUCK"), values["WINMAC_METALFX_FG"] != "duck" { return "Works with the MetalDuck generator." }
             return values["WINMAC_METALFX_FG"] == "0" ? "Turn on Frame generation first." : "Needs FSR 4 or MetalFX temporal as the upscaler."
         }
         return "The Xbox control layout decides this one."

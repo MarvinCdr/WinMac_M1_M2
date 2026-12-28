@@ -13,30 +13,24 @@ struct SettingsPage: View {
         let active = Set(s.settings.active.map(\.id))
         return tab.options.filter { option in
             // Options of a lighting mode that is not chosen would only confuse; the others stay, dimmed.
-            active.contains(option.id) || !(compute + hybrid).contains { $0.id == option.id }
+            // The one that All switches opened is shown too, with what it needs.
+            (active.contains(option.id) || option.id == selection || !(compute + hybrid).contains { $0.id == option.id }) && fgFits(option.id)
         }
     }
 
+    // m2pro: a frame generation sub-option shows only with a generator it works with.
+    private func fgFits(_ key: String) -> Bool {
+        guard key.hasPrefix("WINMAC_METALFX_FG_") else { return true }
+        let fg = s.settings.values["WINMAC_METALFX_FG"] ?? "1"
+        if fg == "0" { return false }
+        if key.hasPrefix("WINMAC_METALFX_FG_ZVD") { return fg == "mvfg" }
+        if key.hasPrefix("WINMAC_METALFX_FG_DUCK") { return fg == "duck" }
+        return true
+    }
+
     var body: some View {
-        PageBody {
-            F10Note(s: s, wins: s.f10Wins().filter { !ConfigMapping.personal.contains($0.id) })
-            if tab == .picture { FramePath(settings: s.settings) }
-            // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
-            ViewThatFits(in: .horizontal) {
-                sections.pickerStyle(.segmented).labelsHidden().fixedSize()
-                sections.pickerStyle(.menu).fixedSize()
-            }
-            VStack(spacing: 0) {
-                ForEach(shown) { option in
-                    if option.id != shown.first?.id { Divider().padding(.leading, 16) }
-                    OptionRow(s: s, option: option, selected: selection == option.id) { selection = option.id; inspector = true }
-                }
-            }.card().clipShape(RoundedRectangle(cornerRadius: 12))
-            extras
-        }
-        .inspector(isPresented: $inspector) {
+        SidePanel(title: "Explanation", shown: $inspector, width: 290) { page } side: {
             Explanation(s: s, option: shown.first { $0.id == selection } ?? shown.first)
-                .inspectorColumnWidth(min: 250, ideal: 290, max: 380)
         }
         .toolbar {
             ToolbarItem {
@@ -49,6 +43,28 @@ struct SettingsPage: View {
             else { selection = shown.first?.id }
         }
         .onChange(of: tab) { if !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id } }
+    }
+
+    private var page: some View {
+        PageBody {
+            F10Note(s: s, wins: s.f10Wins().filter { !ConfigMapping.personal.contains($0.id) })
+            if tab == .picture { FramePath(settings: s.settings) }
+            // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
+            ViewThatFits(in: .horizontal) {
+                sections.pickerStyle(.segmented).labelsHidden().fixedSize()
+                sections.pickerStyle(.menu).fixedSize()
+            }
+            VStack(spacing: 0) {
+                ForEach(shown) { option in
+                    if let heading = SettingsTab.headings[option.id] {
+                        if option.id != shown.first?.id { Divider() }
+                        Text(heading).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 10)
+                    } else if option.id != shown.first?.id { Divider().padding(.leading, 16) }
+                    OptionRow(s: s, option: option, selected: selection == option.id) { selection = option.id; inspector = true }
+                }
+            }.card().clipShape(RoundedRectangle(cornerRadius: 12))
+            extras
+        }
     }
 
     private var sections: some View {
@@ -83,8 +99,10 @@ struct SettingsPage: View {
         case .world: EmptyView()
         case .advanced:
             note("Settings of the game's own file that its menus do not show. Default leaves each as it is; a choice is written before the next start.")
+        case .rays:
+            note("For Lighting = Hardware rays. On an M1/M2 (no ray hardware) turn on the indoor sky fix, fewer barriers and fast-built structures; the others are diagnostics or did not help here (see each).")
         case .zverdvd:
-            note("Speed-ups ported from ZverDVD (GPL-3.0) and WinMac's own ray-structure switches, each off unless turned on. Measure on this Mac before keeping one. Shader ones translate shaders again once.")
+            note("Speed-ups ported from ZverDVD (GPL-3.0), each off unless turned on. Measure on this Mac before keeping one. Shader ones translate shaders again once.")
         }
     }
 
@@ -101,6 +119,7 @@ struct OptionRow: View {
     private var hint: String {
         switch option.id {
         case "RAYS": s.settings.lightingHint
+        case "WINMAC_CONSOLE": s.settings.consoleHint
         case upscaler.id: s.settings.upscalerHint(fsrInstalled: s.fsrInstalled)
         case wineRuntime.id: s.settings.runtimeHint(arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch, outdated: s.arm64Outdated)
         default: option.hint
@@ -108,32 +127,38 @@ struct OptionRow: View {
     }
 
     var body: some View {
-        let active = s.settings.active.contains { $0.id == option.id }
+        let reason = s.settings.inactiveReason(option.id)
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(option.name).fontWeight(.medium)
-                // With an explanation beside the list one line is enough. Controls has none, so it shows the whole hint.
-                if select == nil {
-                    let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
-                    if !text.isEmpty { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
-                } else if let info = Catalogue.app[option.id] {
-                    Text(info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-                }
-            }
-            Spacer(minLength: 12)
+            // Only the words choose the row. A gesture around the menu and the button could take their clicks.
+            if let select {
+                Button(action: select) { words(reason).contentShape(Rectangle()) }.buttonStyle(.plain)
+                    .accessibilityHint("Explains this option")
+            } else { words(reason) }
             if s.settings.values[option.id] != nil {
                 Button { set(nil) } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(.borderless).help("Back to the default")
                     .accessibilityLabel("Set \(option.name) back to its default")
             }
-            OptionPicker(s: s, option: option) { select?() }.frame(width: 230, alignment: .trailing).disabled(!active)
+            OptionPicker(s: s, option: option) { select?() }.frame(width: 230, alignment: .trailing).disabled(reason != nil)
         }
-        .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 50)
+        .padding(.horizontal, 16).frame(minHeight: 50)
         .background(selected ? mint.opacity(0.13) : .clear)
-        .contentShape(Rectangle())
-        .onTapGesture { select?() }
-        .accessibilityAction(named: "Explain") { select?() }
         .help(option.id)
+    }
+
+    private func words(_ reason: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(option.name).fontWeight(.medium)
+            if let reason {
+                Text(reason).font(.callout).foregroundStyle(warning).wraps()
+            } else if select == nil {
+                // Controls has no explanation beside the list, so it shows the whole hint.
+                let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
+                if !text.isEmpty { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
+            } else if let info = Catalogue.app[option.id] {
+                Text(info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func set(_ value: String?) {
@@ -156,7 +181,7 @@ struct OptionPicker: View {
             get: { s.settings.values[option.id] }, set: { s.settings.choose(option.id, $0); changed() })) {
             Text(isUpscaler ? s.settings.upscalerDefault(fsrInstalled: fsr)
                  : PadOptions.byKey[option.id] != nil ? s.settings.padDefault(option) : defaultLabel).tag(nil as String?)
-            ForEach(isUpscaler ? s.settings.upscalerChoices : option.choices, id: \.0) { value, label in
+            ForEach(isUpscaler ? s.settings.upscalerChoices : option.id == "WINMAC_CONSOLE" ? s.settings.consoleChoices : option.choices, id: \.0) { value, label in
                 Text(option.id == wineRuntime.id
                      ? s.settings.runtimeLabel(value, label, arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch)
                      : s.settings.upscalerLabel(value, label, fsrInstalled: fsr, reducedGrid: grid))
@@ -220,6 +245,7 @@ private struct Explanation: View {
     private var live: String? {
         switch option?.id {
         case "RAYS": s.settings.lightingHint
+        case "WINMAC_CONSOLE": s.settings.consoleHint
         case upscaler.id: s.settings.upscalerHint(fsrInstalled: s.fsrInstalled)
         case wineRuntime.id: s.settings.runtimeHint(arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch, outdated: s.arm64Outdated)
         default: option.flatMap { $0.hint.isEmpty ? nil : $0.hint }

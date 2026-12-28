@@ -62,8 +62,11 @@ static void spacing_sample(FGSpacing *s, unsigned long long epoch, unsigned long
     s->correction = fmax(-0.004, fmin(fmin(0.010, target * 0.5), s->correction + step));
 }
 
+// m2pro: WINMAC_METALFX_FG_EVEN raises the longest hold (fg-spacing callers set it), so at 10-20 real fps the made
+// frame sits half way between the real ones instead of at most 35 ms after the one before.
+static double spacing_max = 0.035;
 static double spacing_delay(FGSpacing *s, double target, int reset)
 {
     if (reset) *s = (FGSpacing){ .epoch = s->epoch + 1 };
-    return fmax(0.004, fmin(0.035, target + s->correction));
+    return fmax(0.004, fmin(spacing_max, target + s->correction));
 }

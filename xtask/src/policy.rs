@@ -10,17 +10,18 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-const MAX_FILE_SIZE: usize = 512 * 1024;
+const MAX_FILE_SIZE: usize = 640 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
-    "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
+    "def", "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
     // Measuring scripts (tools/macos).
     "py",
     // Source patches applied to the Wine WinMac runs on (tools/macos/patches).
     "patch",
 ];
 const ALLOWED_NAMES: &[&str] = &[
+    "CODEOWNERS",
     ".gitignore",
     ".gitattributes",
     ".editorconfig",

@@ -23,6 +23,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod own_lanes;
+
 use super::{EmitInput, HostShader, Options, emit_form, walk::Form};
 use crate::ir::sites::{Query, fed, feed, sites, substitute};
 use crate::native::HwStage;
@@ -50,12 +52,21 @@ pub const SLOT_INSTANCES: u8 = 248;
 pub const SLOT_POOL: u8 = 254;
 pub const NO_COPY: u32 = 0xffff_ffff;
 
+/// m2pro ([`super::ray_world`]): `t<SLOT_WORLD + k> space1`, raw: the structure at `t<SLOT_STRUCTURE + k>` is the merged world's,
+/// and this is its table, [`WORLD_ENTRY`] bytes a geometry: the entry of a hit is its instance's contribution plus its geometry's
+/// index. Dwords: the title's contribution; the title's instance index; its geometry index, bit 31: the object is mirrored, so
+/// the facing found is the opposite one; its instance ID and in the top byte its mask (0: gone, no ray meets it); then the
+/// three rows of its transform.
+pub const SLOT_WORLD: u8 = 240;
+pub const WORLD_ENTRY: u32 = 64;
+
 /// Where the host ray-tracing structure a query traces is bound.
 #[derive(Clone, Copy)]
 pub(crate) enum Structure {
     /// Fixed slot in a descriptor table: bound at root SRV
     /// `t<SLOT_STRUCTURE + k> space1` with user-data `USER_STRUCTURE + k`.
-    Table { k: u8, slot: u8, dword: u32 },
+    /// `world`: the merged world's of that view ([`SLOT_WORLD`]).
+    Table { k: u8, slot: u8, dword: u32, world: bool },
     /// View loaded from `RootType::ResourceHeap` at `(block, inst)`.
     Heap { load: resource::Site },
 }
@@ -248,27 +259,42 @@ pub(crate) fn take_all(p: &crate::ir::Program) -> Option<(crate::ir::Program, Ve
 /// `input`'s program with its walks as host ray queries, if every walk is
 /// one [`substitute`] takes and each traces a structure view of a table.
 pub(super) fn form(input: &EmitInput<'_>, options: Options) -> Option<HostShader> {
+    if super::ray_world()
+        && let Some(made) = form_with(input, options, true)
+    {
+        return Some(made);
+    }
+    form_with(input, options, false)
+}
+
+/// [`form`]; `world`: with the queries that can tracing the merged world ([`SLOT_WORLD`]): every triangle a candidate, a mask
+/// known here, and no culling, which the host would do by the merged object's flags.
+fn form_with(input: &EmitInput<'_>, options: Options, world: bool) -> Option<HostShader> {
     let native = input.native;
     if !options.ray_queries || native.stage != HwStage::Cs {
         return None;
     }
     WHY.with(|w| *w.borrow_mut() = None);
     LAST_TAKEN.with(|t| *t.borrow_mut() = false);
-    let Some((p, queries)) = take_all(input.p) else {
+    let Some((p, mut queries)) = take_all(input.p) else {
         return None;
     };
     if queries.is_empty() {
         return None;
     }
     let st = structure::structure(&p).map_err(|e| note(format!("not structured: {e}"))).ok()?;
-    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).map_err(|e| note(format!("not tracked: {e}"))).ok()?;
+    let mut res = resource::track(&p, &native.layout, native.stage, Some(&st)).map_err(|e| note(format!("not tracked: {e}"))).ok()?;
+    if options.ray_own_lanes {
+        own_lanes::candidates(&p, &queries, &mut res);
+        own_lanes::fields(&mut queries);
+    }
     let io = io::raise(&p, native).map_err(|e| note(format!("io: {e}"))).ok()?;
     let site_at = |offset: usize| {
         p.blocks.iter().enumerate().find_map(|(b, block)| {
             block.insts.iter().position(|i| i.machine.offset == offset).map(|i| (b, i))
         })
     };
-    let mut views: Vec<(u8, u32)> = Vec::new();
+    let mut views: Vec<(u8, u32, bool)> = Vec::new();
     let mut planned = Vec::new();
     let mut roots = Vec::new();
     for query in queries {
@@ -297,7 +323,11 @@ pub(super) fn form(input: &EmitInput<'_>, options: Options) -> Option<HostShader
         };
         let structure = match rp.root {
             RootType::Table if address.dynamic.is_none() && address.offset % 4 == 0 => {
-                let view = (rp.slot, address.offset / 4);
+                let world = world
+                    && query.opaque == crate::ir::sites::Opaque::ForceNon
+                    && query.cull == crate::ir::sites::Cull::None
+                    && query.candidates.as_ref().is_some_and(|c| matches!(c.mask, crate::ir::sites::Mask::Fixed(_)));
+                let view = (rp.slot, address.offset / 4, world);
                 let k = match views.iter().position(|v| *v == view) {
                     Some(k) => k,
                     None => {
@@ -312,7 +342,7 @@ pub(super) fn form(input: &EmitInput<'_>, options: Options) -> Option<HostShader
                 if std::env::var("SITES_DEBUG").is_ok() {
                     eprintln!("planned: query at {:#x} traces view {k}: root parameter {} dword {}", query.at, view.0, view.1);
                 }
-                Structure::Table { k: k as u8, slot: view.0, dword: view.1 }
+                Structure::Table { k: k as u8, slot: view.0, dword: view.1, world }
             }
             RootType::ResourceHeap => {
                 if res.waterfall.loads.contains(&load_site) {
@@ -342,6 +372,13 @@ pub(super) fn form(input: &EmitInput<'_>, options: Options) -> Option<HostShader
         roots.extend(query.root);
         let id = planned.len() as u32 + 1;
         planned.push(Planned { query, structure, id });
+    }
+    if world && !views.iter().any(|v| v.2) {
+        return None;
+    }
+    if options.ray_own_lanes {
+        let places: Vec<(u8, u32)> = views.iter().map(|v| (v.0, v.1)).collect();
+        roots.extend(own_lanes::roots(&p, &native.layout, &res, &places));
     }
     let form = Form { p, st, io, res };
     let input = EmitInput { c: input.c, native, p: &form.p, st: &form.st, io: &form.io, res: &form.res };
@@ -393,6 +430,9 @@ pub fn last_why() -> Option<String> {
 pub fn last_taken() -> bool {
     LAST_TAKEN.with(|t| std::mem::take(&mut *t.borrow_mut()))
 }
+
+#[cfg(test)]
+mod walk_tests;
 
 #[cfg(test)]
 mod tests {

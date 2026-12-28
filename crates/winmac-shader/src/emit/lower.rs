@@ -23,23 +23,27 @@ use crate::native::{HwStage, NativeProgram, ResourceType, RootType, StageIo, Usa
 use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source, USER_DATA};
 use crate::structure::{Atom, Bool, LaneExit, Map, Set, Structured};
 
-mod barriers;
+pub(crate) mod barriers;
 mod atomics;
 mod buffer;
 mod bvh;
 mod code_table;
+mod cube_array;
+pub use cube_array::reads_cube_array;
 mod pages;
 mod exchange;
 mod f16_lean;
 mod f64_cvt;
 mod f64_sum;
 mod fast_math;
+mod first_active;
 mod halves;
 mod host16;
 mod native16;
 mod known;
 pub(crate) mod lds_order;
 pub(crate) mod lds_rounds;
+pub(crate) mod lds_waits;
 mod mac;
 pub(crate) mod mesh;
 mod quad_swap;
@@ -963,7 +967,7 @@ impl<'a> Lower<'a> {
                 // wrote gets no barrier (none could be placed there); the
                 // program then runs as before.
                 if let Some(b) = split_wave_barriers_with(p, x.st, lockstep) {
-                    split_barriers = b;
+                    split_barriers = lds_waits::fewer(x, lockstep, b);
                     synced = true;
                 }
             }
@@ -1141,7 +1145,7 @@ impl<'a> Lower<'a> {
                 let mut a = computed_alike.unwrap_or_else(|| halves::lane_uniform_with(x, lockstep));
                 a.extend(super::own_bits::find(p, x.st).alike);
                 a
-            } else if x.mac.uniform_first {
+            } else if x.mac.uniform_first || x.mac.first_active {
                 halves::lane_uniform_with(x, None)
             } else {
                 HashSet::new()
@@ -1266,43 +1270,9 @@ impl<'a> Lower<'a> {
         if !name.starts_with("global_load_") {
             return self.flat_write(inst, b, i);
         }
-        // Mac (`Options::ray_queries`): a load of a field of the hit a
-        // walk committed, through the node pointer it left: the query's
-        // own field.
-        if let Some(plan) = super::queries::current() {
-            let at = inst.machine.offset;
-            // A candidate's, inside its walk's own loop.
-            if let Some((q, field)) = plan.queries.iter().find_map(|q| {
-                let inside = q.query.candidates.as_ref().and_then(|c| c.fields.iter().find(|f| f.0 == at));
-                inside.map(|f| (q.query.at, f.1))
-            }) {
-                return self.query_field(inst, &[(q, 0)], field, true, None, b, i);
-            }
-            // The committed hit's: of each query that names the load. More
-            // than one (walks that share the code after them) are told
-            // apart per lane by the node pointer the address is made of.
-            let of: Vec<(usize, u32, crate::ir::sites::Field)> = plan
-                .queries
-                .iter()
-                .filter_map(|q| q.query.fields.iter().find(|f| f.0 == at).map(|f| (q.query.at, q.id, f.1)))
-                .collect();
-            if let Some(&(_, _, field)) = of.first() {
-                if of.iter().any(|o| o.2 != field) {
-                    return Err("a load that is different fields of two queries' hits");
-                }
-                let queries: Vec<(usize, u32)> = of.iter().map(|o| (o.0, o.1)).collect();
-                let pointer = plan.pointers.iter().find(|x| x.0 == at).map(|x| x.1);
-                // (The bottom level's address is 0 whichever query, and so
-                // are a node's order bytes and a bottom level's frame.)
-                use crate::ir::sites::Field;
-                let fixed = matches!(field, Field::InstanceBase | Field::TriangleOrder | Field::BottomFrame);
-                if queries.len() > 1 && pointer.is_none() && !fixed {
-                    #[cfg(test)]
-                    eprintln!("field {:?} at {:#x} is of queries {:x?} with no pointer", field, at, queries);
-                    return Err("a committed field of more than one query with no pointer to tell them by");
-                }
-                return self.query_field(inst, &queries, field, false, pointer, b, i);
-            }
+        // Mac (`Options::ray_queries`): what a query answers (`query_load`).
+        if let Some(done) = self.query_load(inst, b, i) {
+            return done;
         }
         let coherent = cache.glc || self.device_sync;
         let rest = &name["global_load_".len()..];
@@ -5027,6 +4997,25 @@ impl<'a> Lower<'a> {
         self.frame_seconds(inst, site)
     }
 
+    /// The size in bytes of the raw buffer view `h` (`dx.op.getDimensions`).
+    fn view_bytes(&mut self, h: V) -> V {
+        let (c, i32t) = (self.cur, self.s.t.i32);
+        let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+        let mip = self.s.m.undef(i32t);
+        let d = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, mip]);
+        self.s.m.extract(c, d, 0)
+    }
+
+    /// `x`, read at byte `addr + k` of a view, or 0 where that is not before the view's `end`.
+    fn before(&mut self, end: Option<V>, addr: V, k: u32, x: V) -> V {
+        let Some(end) = end else { return x };
+        let c = self.cur;
+        let (k, zero) = (self.s.m.i32(k), self.s.m.i32(0));
+        let at = self.s.m.bin(c, Bin::Add, addr, k);
+        let inside = self.s.m.cmp(c, pred::IULT, at, end);
+        self.s.m.select(c, inside, x, zero)
+    }
+
     fn smem_loads(&mut self, inst: &Inst, site: Site) -> Result<(), Why> {
         let Fields::Smem {
             data,
@@ -5132,9 +5121,13 @@ impl<'a> Lower<'a> {
             };
             let (h, addr) =
                 self.raw_view(site, src, addr, 4 * count, props, false, coherent, None)?;
+            // The programs that count on 0 past the view's end (`view_end`): how far it goes, where the code works
+            // the offset out.
+            let end = (super::view_end::on() && srv && !matches!(addr, V::Const(_))).then(|| self.view_bytes(h));
             // Mac (`Mac::wide_loads`): the dwords of the load four a call.
             if count > 1 && self.x.mac.wide_loads {
                 for (k, x) in self.wide_dwords(h, addr, count).into_iter().enumerate() {
+                    let x = self.before(end, addr, 4 * k as u32, x);
                     self.write(inst, Reg::S(code + k as u8), x, None);
                 }
                 return Ok(());
@@ -5148,6 +5141,7 @@ impl<'a> Lower<'a> {
                 let r = self.raw_buffer_load(c, &[h, a, u, mask, al]);
                 let x = self.s.m.extract(c, r, 0);
                 let x = self.as_int(x);
+                let x = self.before(end, addr, 4 * k, x);
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
@@ -7549,7 +7543,7 @@ impl<'a> Lower<'a> {
                     let low = v.opsel_hi >> i & 1 != 0 && v.opsel >> i & 1 == 0;
                     let x = match self.low16_src(inst, i).filter(|_| low) {
                         Some(x) => x,
-                        None => self.operand(inst, op)?,
+                        None => self.typed_operand(inst, op, v.opsel_hi >> i & 1 != 0)?,
                     };
                     let mut x = if v.opsel_hi >> i & 1 != 0 {
                         let h = if v.opsel >> i & 1 != 0 {
@@ -7628,7 +7622,7 @@ impl<'a> Lower<'a> {
                 let mut halves = Vec::new();
                 for k in 0..2 {
                     let op = v.src.get(k).ok_or("a missing operand")?;
-                    let mut x = self.operand(inst, op)?;
+                    let mut x = self.typed_operand(inst, op, true)?;
                     if v.opsel >> k & 1 != 0 {
                         let k16 = self.s.m.i32(16);
                         x = self.s.m.bin(c, Bin::LShr, x, k16);
@@ -7939,6 +7933,10 @@ impl<'a> Lower<'a> {
                         if inst.read(Reg::V(reg)).is_some_and(|x| self.alike.contains(&x)))
                 {
                     return int(self, a);
+                }
+                // Mac (`first_active`): under a narrowed EXEC, its first lane.
+                if let Some(r) = self.first_active_lane(inst, a) {
+                    return int(self, r);
                 }
                 // shortcut: without console lanes, the first lane of the host
                 // wave (whose waves are the driver's choice): the console's
@@ -9839,6 +9837,7 @@ impl<'a> Lower<'a> {
                 (5, 3)
             }
             4 => (6, 2),
+            5 if self.reads_cube_array(name) => (9, 3),
             5 => (7, 3),
             _ => return Err("an image dimension (cube loads or MSAA)"),
         };
@@ -10260,7 +10259,10 @@ impl<'a> Lower<'a> {
                 let x = addr_val(self, first + grads + k)?;
                 *slot = to_float(self, x);
             }
-            if kind == 5 {
+            if kind == 9 {
+                (cs[2], cs[3]) = self.cube_of_layer(cs[2]);
+            }
+            if matches!(kind, 5 | 9) {
                 if *unorm || op == 81 {
                     return Err("a cube sample with texel coordinates or a level query");
                 }
@@ -10302,7 +10304,7 @@ impl<'a> Lower<'a> {
                 }
                 return Ok(());
             }
-            let offsets = if kind == 5 {
+            let offsets = if matches!(kind, 5 | 9) {
                 0
             } else {
                 (coords - usize::from(kind == 6 || kind == 7)).min(3)
@@ -10606,7 +10608,7 @@ impl<'a> Lower<'a> {
     /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
     /// host's cube sampling turns back into the same texel.
     // shortcut: the view is taken as a cube, not a cube array (whose face
-    // operand adds 8 × the slice).
+    // operand adds 8 × the slice), but in the programs `cube_array` lists.
     fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
         let c = self.cur;
         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());

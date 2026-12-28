@@ -16,6 +16,15 @@ case "${WINE:-}" in
     ''|/*) ;;
     *) WINE="$PWD/$WINE" ;;
 esac
+# Likewise a relative game path. A Z:\ path names no file here and passes as it is.
+for arg in "$@"; do
+    case "$arg" in
+        /*|-*) ;;
+        *.[eE][xX][eE]|*/*) [ -e "$arg" ] && arg="$PWD/$arg" ;;
+    esac
+    set -- "$@" "$arg"
+    shift
+done
 cd "$(dirname "$0")/../.."
 ROOT="$PWD"
 # The window title names the commit. It is passed at run time: built into the binary, every commit (or branch
@@ -82,6 +91,13 @@ if [ "${WINMAC_GPU:-}" != metal ]; then
         exit 1
     }
 fi
+# Apple's /usr/bin/python3 (benchmark.py) hands these three on, a start from the app or a shell does not. The build starts
+# over when they change, so going from a benchmark to playing built winmac.exe again. Values of your own stay.
+[ "${CPATH:-}" != /usr/local/include ] || unset CPATH
+[ "${LIBRARY_PATH:-}" != /usr/local/lib ] || unset LIBRARY_PATH
+if [ -n "${SDKROOT:-}" ] && [ "$SDKROOT" = "$(env -u SDKROOT xcrun --show-sdk-path 2> /dev/null)" ]; then
+    unset SDKROOT
+fi
 # The 64-thread argument clamp is compiled at build time with a native DXC on PATH
 # or with the DXC that D3DMetal ships: CrossOver's own compiler refuses it, and
 # without it the one-thread form runs instead. A WINMAC_HELPER_DXC already set wins.
@@ -97,7 +113,8 @@ if [ $PREBUILT = 0 ] && [ -z "${WINMAC_HELPER_DXC:-}" ]; then
             "$(dirname "$WINE")/../lib/external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib" \
             "$ROOT/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib" \
             "$HOME/Library/Caches/winmac-macos/target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib"; do
-            [ -f "$cand" ] && { DXC_LIB="$cand"; break; }
+            # Written one way whichever Wine runs: the build starts over when the text of the path changes.
+            [ -f "$cand" ] && { DXC_LIB="$(cd "$(dirname "$cand")" && pwd -P)/${cand##*/}"; break; }
         done
     fi
     if [ -n "${DXC_LIB:-}" ] && [ -f "$DXC_LIB" ]; then
@@ -317,14 +334,17 @@ fi
 # Wine see the same saves (tools/macos/saves-folder.sh; it brings in each prefix's saves once and never deletes any).
 # WINMAC_SAVES_FOLDER=0, WINMAC_DATA_DIR or data_dir in winmac.toml keep the data where they say.
 _config="${WINMAC_CONFIG:-$ROOT/winmac.toml}"
+_pointer="${WINMAC_SUPPORT_DIR:-$HOME/Library/Application Support/WinMac}/saves-folder"
 if [ -z "${WINMAC_DATA_DIR:-}" ] && [ "${WINMAC_SAVES_FOLDER:-1}" != 0 ] &&
    ! grep -q -E '^[[:space:]]*data_dir[[:space:]]*=' "$_config" 2>/dev/null; then
     if _saves=$("$ROOT/tools/macos/saves-folder.sh" prepare); then
         export WINMAC_DATA_DIR="Z:$(printf '%s' "$_saves" | tr '/' '\\')"
         export WINMAC_CONTROLS_FILE="${WINMAC_CONTROLS_FILE:-$WINMAC_DATA_DIR\\controls.ini}"
-    elif [ "${1:-}" = run ] && [ -s "${WINMAC_SUPPORT_DIR:-$HOME/Library/Application Support/WinMac}/saves-folder" ]; then
+    elif [ "${1:-}" = run ] && [ -s "$_pointer" ]; then
         # A chosen folder (on a drive not plugged in, say): progress saved in the prefix would never be brought back.
-        echo "Could not use your saves folder, $("$ROOT/tools/macos/saves-folder.sh" path). If its drive is not plugged in, plug it in and start again, or start with WINMAC_SAVES_FOLDER=0." >&2
+        echo "Could not use your saves folder, $("$ROOT/tools/macos/saves-folder.sh" path). If its drive is not plugged in, plug it in and start again. WINMAC_SAVES_FOLDER=0 starts without it, but what you save then is not copied into the folder later." >&2
+        # saves-folder.sh reset copies from the folder first, so it cannot help here.
+        echo "If the folder is gone for good, go back to the default one, which has your saves from before you chose another: rm \"$_pointer\"" >&2
         exit 1
     else
         echo "Could not prepare the saves folder; this start uses the saves inside the Wine prefix." >&2

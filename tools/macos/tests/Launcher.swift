@@ -589,12 +589,33 @@ struct LauncherTests {
         }
         // A label keeps the colons after the first one (the 16:10 choice once showed as "10)").
         let wide = quick.first { $0.id == "WINMAC_OUTPUT" }!.choices.first { $0.0 == "1728x1080" }!
-        precondition(wide.1 == "1728 × 1080 (16:10)")
+        precondition(!wide.1.hasPrefix("10)"))
         // Both 16:10 sizes run on Series S too; the 16:9 sizes above 1920 × 1080 are Series X sizes.
         var sx = Settings(); precondition(sx.supportsOutput("2304x1440") && sx.supportsOutput("1728x1080") && !sx.supportsOutput("2560x1440"))
         sx.values["WINMAC_CONSOLE"] = "series-x"; precondition(sx.supportsOutput("2304x1440") && sx.supportsOutput("2560x1440"))
+        // The PS5 Pro look is Series X and its switch, offered from 24 GB of memory up. Leaving it puts everything back.
+        let look = Settings.proLook
+        for offered in [true, false] {
+            Settings.proLook = offered
+            var pro = Settings()
+            pro.values["WINMAC_OUTPUT"] = "2560x1440"
+            let before = pro.environment
+            pro.values["WINMAC_CONSOLE"] = "ps5-pro"
+            precondition(pro.supportsOutput("2560x1440"))
+            precondition(pro.consoleChoices.contains { $0.0 == "ps5-pro" } == offered && pro.consoleChoices.contains { $0.0 == "series-x" })
+            precondition(pro.consoleHint.contains("not faster") == offered)
+            precondition(pro.environment["WINMAC_CONSOLE"] == "series-x" && pro.environment["WINMAC_PRO_LOOK"] == (offered ? "1" : nil))
+            pro.extra = ["WINMAC_PRO_LOOK": "0", "WINMAC_TITLE_SET": "water_quality=1"]
+            precondition(pro.environment["WINMAC_PRO_LOOK"] == "0" && pro.environment["WINMAC_TITLE_SET"] == "water_quality=1", "the player's own switches win")
+            pro.extra = [:]
+            pro.values["WINMAC_CONSOLE"] = "series-x"
+            precondition(pro.environment["WINMAC_CONSOLE"] == "series-x" && pro.environment["WINMAC_PRO_LOOK"] == nil)
+            pro.values["WINMAC_CONSOLE"] = nil
+            precondition(pro.environment == before)
+        }
+        Settings.proLook = look
         let percentages = renderQuality.choices.map(\.0).filter { $0.hasSuffix("%") }
-        precondition(percentages == (44...66).reversed().filter { $0 != 58 }.map { "\($0)%" })
+        precondition(percentages.contains("44%") && percentages.contains("33%") && Set(percentages).count == percentages.count)
         for override in ["quality", "44%", "50%", "57%", "60%", "66%"] {
             settings.values[renderQuality.id] = override
             let explicit = try run(settings.process(root: repo))

@@ -726,6 +726,9 @@ fn land_raw(
         return;
     }
     let mut tiled = vec![0u8; ticket.end - ticket.at];
+    // `WINMAC_DIRECT_TEXTURES`: a texture in the GPU's order there ends, its bytes in the console's again, before
+    // they are read and written in the console's.
+    crate::metal::direct::overwritten(ticket.at, tiled.len());
     // The bytes no subresource covers keep the title's; a page not
     // committed fails the read, and nothing lands.
     if !crate::host::read_into(ticket.at as *const u8, &mut tiled) {
@@ -749,6 +752,14 @@ fn land_raw(
     }
 }
 
+/// [`land_raw`] of the first level alone, `linear` its rows of `pitch` bytes, over a texture of one slice.
+#[cfg(all(test, windows))]
+pub(crate) fn land_first_level(layout: &winmac_formats::texture::Layout, at: usize, linear: &[u8], pitch: u32) {
+    let sub = Sub { offset: 0, pitch, rows: linear.len() as u32 / pitch, depth: 1 };
+    let ticket = TICKETS.track(1, at, at + layout.size as usize);
+    land_raw(&ticket, layout, layout.desc.mips, &[sub], linear.as_ptr() as usize, linear.len());
+}
+
 /// A Metal texture written by shaders/passes that will be copied back into
 /// tiled title memory when its command-list segment closes.
 #[cfg(windows)]
@@ -768,11 +779,17 @@ impl MetalTarget {
                 tracing::warn!(kind = describe(&kind), ?resource, "a texture of a kind copied back is not: {why}");
             }
         };
+        if texture.over_memory() {
+            refused(format_args!("it lies in title memory itself (WINMAC_DIRECT_TEXTURES)"));
+            return None;
+        }
         if crate::metal::format::has_depth(texture.format) || crate::metal::format::has_stencil(texture.format) {
             refused(format_args!("a depth/stencil texture"));
             return None;
         }
-        if !crate::metal::format::holds_title_texels(texture.format, crate::resource::pc_format(texture.console_format)) {
+        // mac (`WINMAC_METAL_SMALL_ATOMICS`): one kept as R32Uint goes back through its twin of the title's format.
+        let own = texture.small_format().unwrap_or(texture.format);
+        if !crate::metal::format::holds_title_texels(own, crate::resource::pc_format(texture.console_format)) {
             refused(format_args!("texels of another size than its memory's (a B4G4R4A4 target made RGBA8)"));
             return None;
         }
@@ -916,6 +933,8 @@ pub(crate) fn record_metal(
     if element == 0 {
         return None;
     }
+    // mac (`WINMAC_METAL_SMALL_ATOMICS`): one kept as R32Uint goes back through its twin of the title's format.
+    let from = if t.small_format().is_some() { t.small_twin()?.handle } else { t.handle };
     let mut subs = Vec::with_capacity((mips * slices) as usize);
     let mut total = 0u64;
     for _slice in 0..slices {
@@ -943,13 +962,21 @@ pub(crate) fn record_metal(
             (b.handle, b.cpu)
         }
     };
+    if from != t.handle {
+        for slice in 0..slices {
+            for mip in 0..mips {
+                t.record_small_sync(true, mip, slice, stream);
+            }
+        }
+        stream.barrier();
+    }
     for slice in 0..slices {
         for mip in 0..mips {
             let s = subs[(slice * mips + mip) as usize];
             let mip_w = (t.width >> mip).max(1);
             let mip_h = (t.height >> mip).max(1);
             let image = u64::from(s.pitch) * u64::from(s.rows);
-            stream.download(t.handle, mip, slice, [0, 0, 0], [mip_w, mip_h, 1], buf_handle, s.offset, u64::from(s.pitch), image);
+            stream.download(from, mip, slice, [0, 0, 0], [mip_w, mip_h, 1], buf_handle, s.offset, u64::from(s.pitch), image);
         }
     }
     count(RECORDED, 1);

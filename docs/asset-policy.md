@@ -48,7 +48,7 @@ is never committed.
 `cargo xtask policy` checks every tracked file and every untracked file that
 is not ignored; `cargo xtask policy --staged` checks what is staged, and
 `cargo xtask install-hooks` makes every commit run it. A file passes only if
-its extension or name is on the allowlist, it is at most 512 KiB, it is text,
+its extension or name is on the allowlist, it is at most 640 KiB, it is text,
 it holds no long hex or base64 runs and it starts with none of the signatures
 of executables, shader containers, textures, media or archives. The two
 exceptions above are listed with their reasons in `xtask/src/policy.rs`;

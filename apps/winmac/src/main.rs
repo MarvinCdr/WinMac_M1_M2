@@ -3,9 +3,15 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+mod camera_turn;
 mod census;
+// The main characters' network in two GPU jobs (`WINMAC_CHARACTER_GRAPH`).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod character_graph;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod code_sites;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod cull_area;
 mod gi_ultra;
 #[cfg(windows)]
 mod first_person_fov;
@@ -16,14 +22,17 @@ mod hooks;
 mod inspect;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod instance_table;
+mod job_batches;
 mod mods;
 // The title's mip streaming replaced whole (`WINMAC_MIPS_ON_CARD`).
 #[cfg(windows)]
 mod mips;
+mod effects_at_source;
 #[cfg(any(windows, target_os = "macos"))]
 mod prebuild;
 #[cfg(windows)]
 mod rain;
+mod probe_spacing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod rain_volume;
 mod replay;

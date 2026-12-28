@@ -38,7 +38,9 @@ struct Option: Identifiable {
 }
 
 let quick = [
-    Option("CONSOLE", "Console profile", "series-x:Series X", "Series X needs more memory and GPU power."),
+    // "ps5-pro" is the launcher's own value: the game gets Series X with WINMAC_PRO_LOOK (`environment`). It is the only
+    // thing saved, so another choice here puts everything back as it was.
+    Option("CONSOLE", "Console profile", "series-x:Series X|ps5-pro:PS5 Pro look (Series X, more detail)", "Series X needs more memory and GPU power."),
     Option("OUTPUT", "Output size", "640x360:*** 640x360 (Monitor)|640x400:*** 640x400 (Mac)|768x432:*** 768x432 (Monitor)|768x480:*** 768x480 (Mac)|896x504:*** 896x504 (Monitor)|960x540:*** 960x540 (Monitor)|960x600:*** 960x600 (Mac)|1024x576:*** 1024x576 (Monitor)|1024x640:*** 1024x640 (Mac)|1152x648:*** 1152x648 (Monitor)|1152x720:*** 1152x720 (Mac)|1280x720:1280x720 (Monitor)|1280x800:*** 1280x800 (Mac)|1408x792:*** 1408x792 (Monitor)|1440x900:*** 1440x900 (Mac)|1600x900:*** 1600x900 (Monitor)|1664x936:1664x936 (Monitor)|1680x1050:*** 1680x1050 (Mac)|1792x1008:*** 1792x1008 (Monitor)|1728x1080:1728x1080 (Mac)|1920x1080:1920x1080 (Monitor)|1920x1200:*** 1920x1200 (Mac)|2048x1152:*** 2048x1152 (Monitor)|2048x1280:*** 2048x1280 (Mac)|2304x1296:*** 2304x1296 (Monitor)|2304x1440:2304x1440 (Mac)|2560x1440:2560x1440 (Monitor)|2560x1600:*** 2560x1600 (Mac)|2880x1620:*** 2880x1620 (Monitor)|2880x1800:*** 2880x1800 (Mac)|3024x1890:*** 3024x1890 (Mac)|3200x1800:*** 3200x1800 (Monitor)|3456x2160:*** 3456x2160 (Mac)|3840x2160:3840x2160 (Monitor)|3840x2400:*** 3840x2400 (Mac)|5120x2880:*** 5120x2880 (Monitor)|5120x3200:*** 5120x3200 (Mac)|6912x4320:*** 6912x4320 (Mac)|7680x4320:*** 7680x4320 (Monitor)", "Series S normally outputs 1920 × 1080. The 16:10 sizes fill a MacBook screen with no black bars; At 2304 × 1440 on Series S, set Render quality to 44% to keep most of the frame rate. 2560 × 1440 and 3840 × 2160 need the Series X profile."),
     Option("RAYS", "Lighting", "0:No rays (fill)|1:Hardware rays|compute:Compute rays|hybrid:Hybrid (experimental)")
 ]
@@ -56,8 +58,20 @@ let display = [
     Option("FRAME_RATE", "Frame-rate limit", "10|11|12|13|14|15|16|17|18|19|20|24|25|30|40|45|50|60|75|90|120",
            "The most frames a second the game makes (its own is 30). A limit at or just under your real frame rate keeps frames evenly paced. The world keeps its speed at any limit. A choice in F10 wins over this one."),
     upscaler,
-    Option("METALFX_FG", "Frame generation", "1:On|0:Off", "Requires macOS 26 and MetalFX temporal."),
-    Option("METALFX_FG_CLEAN", "Motion clean-up"),
+    Option("METALFX_FG", "Frame generation", "0:Off|1:WinMac (MetalFX)|mvfg:ZverDVD (motion vectors)|duck:MetalDuck (picture flow)",
+           "Requires macOS 26 and FSR 4 or MetalFX temporal. Doubles the frames shown; only the real ones count as fps. WinMac: MetalFX frame interpolation. ZverDVD: its own generator, made from the game's motion vectors and depth (cheaper on the GPU, fewer trails in ZverDVD's tests). MetalDuck: its block search, splatting and artifact guard, made from the two pictures (no Vision)."),
+    Option("METALFX_FG_CLEAN", "Motion clean-up", "1:On|0:Off", "Mends the game's motion vectors before a frame is made (both generators)."),
+    Option("METALFX_FG_EVEN", "Even frame pacing", "1:On|0:Off",
+           "The made frame is shown half way between two real ones. Without it, below about 20 real fps the made frame comes at most 14 ms before the real one (gaps of 14 and 63 ms at 13 fps), so it hardly looks smoother. Adds no GPU work; the picture is shown a little later.", def: "Off"),
+    // m2pro: ZverDVD generator's own rules (fg-mvfg.h).
+    Option("METALFX_FG_ZVD_EDGE", "ZverDVD: shadow edges", "1:Compare both frames|2:Stronger|0:As made",
+           "A shadow that moves with the camera (the car's own): its edge is taken from where the two frames agree better. Stronger also catches faint shadows."),
+    Option("METALFX_FG_ZVD_RIM", "ZverDVD: picture edge line", "1:Remove|0:As made", "Removes a thin bright line along the picture's sides and bottom when driving ahead."),
+    // m2pro: MetalDuck generator's own settings (fg-duck.h).
+    Option("METALFX_FG_DUCK_GUARD", "MetalDuck: artifact guard", "balanced:Balanced|soft:Soft (for ~13 fps)|strong:Strong|off:Off",
+           "When the two frames cannot be matched well (fast action), the made frame leans toward the nearer real one instead of tearing. Balanced starts at 0.3% of the picture unmatched, Strong at 0.1%, Soft at 2% (MetalDuck's steps were set for video; a game at low fps passes them on nearly every frame, so it looks less smooth). Off: always made, smoothest, tears in fast turns.", def: "Balanced"),
+    Option("METALFX_FG_DUCK_FLOW", "MetalDuck: motion from", "picture:The pictures (like MetalDuck)|game:Game motion + pictures",
+           "The pictures: motion found by comparing the two frames, as MetalDuck does without Vision. Game motion + pictures: the game's exact motion vectors, with the picture search fixing where they are wrong (smoke, shadows, glass).", def: "The pictures"),
     Option("METAL_ASPECT_16_9", "Aspect ratio", "0:Stretch to fill", "Fit keeps the picture in proportion with black bars where needed. Stretch fills the window or fullscreen display."),
     Option("METAL_PRESENT_FILTER", "Scaling filter", "nearest:Nearest|linear:Linear|metalfx:MetalFX|edge:Edge", "Edge: a cheaper scaler than MetalFX on the Metal 4 path."),
     Option("METAL_RETINA", "Retina resolution", "1:On|0:Off", "Try Off if the window stays black."),
@@ -145,11 +159,29 @@ let advancedGraphics = [
     Option("GXML_treeTessellationEnabled", "Tree tessellation", "false:Off (game)|true:On", "Smoother tree trunks up close. Costs GPU time."),
     Option("GXML_volumetricsRaymarchResolutionUnclamped", "Fine volumetric fog", "false:Off (game)|true:On", "Finer fog and light shafts. Costs GPU time."),
     Option("GXML_rtDynamicShadows", "Ray-traced dynamic shadows", "true:On (game)|false:Off", "Only matters with hardware rays."),
+    Option("GXML_directionalScreenSpaceShadowQuality", "Contact shadows", "0.000000:Off (game)|1.000000:On",
+           "Fine sun shadows where objects touch the ground. Sharpens the soft ray-traced sun shadows. Costs little GPU time."),
 ]
-// Local add-on: speed-ups ported from ZverDVD (Animacustoms/ZverDVD_M1_Max, GPL-3.0), all off unless turned on here.
+// Local add-on: the Rays tab. Ray-structure switches of WinMac and ours, for Hardware rays.
 let rayOptions = [
     Option("MTL4_RT_M3", "Ray structures on the Metal 3 queue (M1/M2 indoor sky fix)", "2:On, batched|1:On|0:Off",
            "Hardware rays on the Metal 4 queue, Macs without hardware ray tracing (M1, M2). Metal 4 cannot build ray structures where rays are emulated in software (Apple's validation says so on an M2 Pro): the builds silently did nothing and rooms saw the sky by day. With this the builds run on the Metal 3 queue and the rest stays on Metal 4. Test: a room by day; the log line 'size slots let go with a size N' should show N above 0. 'On, batched' also moves the layer's position copies between structure commands, so consecutive calls make one trip between the queues. Real structures make rays cost real GPU time: expect the Metal 3 queue's picture at a few ms less than the Metal 3 queue, not the old Metal 4 speed.", def: "Off"),
+    Option("MTL4_RT_M3_LEAN", "Indoor sky fix: fewer barriers", "1:On|0:Off",
+           "With the indoor sky fix: a barrier between the fix's small passes only where one reads what another writes. M2 Pro: about 75% of those barriers left out, ray-structure GPU time per run 6.5-10 → 5-6 ms, same picture, no faults.", def: "Off"),
+    Option("METAL_RT_WORLD", "Merged world", "1:On|0:Off",
+           "The largest standing objects are traced as one structure, built in the background and renewed as you move; moving objects stay on their own. For the bounced-light rays and most of the transparent ones. Same rays, same reach. Bench on two real scenes (M2 Pro): those rays took 33-70% less time while at most 5% of the objects were new. Translates the ray shaders again the first time. Needs the positions pool (on by default). Not measured in play yet.", def: "Off"),
+    Option("METAL_RT_GOOD_BUILD", "Ray structures built for tracing", "1:Static geometry|2:All, until it first moves|0:Off",
+           "Ray structures get Metal's full-quality build, so each ray walks less to find the same hit. On two real scenes of the game (M2 Pro) rays were only 3-10% faster, and builds took about 7 times longer: not worth it while driving. Same picture. Overrides fast-built structures.", def: "Off"),
+    Option("METAL_RT_FAST_BUILD", "Fast-built ray structures", "1:On|0:Off",
+           "Ray structures build about 7 times faster; on two real scenes of the game (M2 Pro) rays then took 3-10% longer. Same picture. The better choice while driving.", def: "Off"),
+    Option("METAL_RT_KEEP_MB", "Keep rehydrated ray structures", "256:256 MB|512:512 MB|1024:1 GB",
+           "A ray structure the game loads again with the same geometry (same bytes) is reused instead of built again. Counted on an M2 Pro while driving: about half the reloaded pieces, a third of their triangles, were seen before. Fewer structure builds in streaming bursts; uses that much more memory. Not measured in play yet.", def: "Off"),
+    Option("LIGHTING_QUALITY", "Game lighting quality", "2:High|3:Highest",
+           "The game's own lighting level, raised only (Series S uses 1; the game menu cannot lower it while this is set). 2: better shadows, same fps on an M2 Pro. 3: not tested.", def: "Game (1)"),
+    Option("TITLE_GI", "Game global illumination", "0:Low|1:Series S (game)",
+           "The game's own bounced-light level, written into its settings at start (WINMAC_TITLE_SET). The bounced-light rays are the costliest GPU work with Hardware rays on an M1/M2. Low: fewer of them; bounced light indoors may look rougher. Not measured yet.", def: "Game"),
+    Option("TITLE_DUMP", "Log the game's quality levels", "1:On|0:Off",
+           "Diagnostic: the log lists the game's own quality settings (GI, reflections, shadows, ray structures...) once at start. Changes nothing.", def: "Off"),
     Option("MTL4_RT_SYNC", "Fence ray-structure builds (indoor sky fix)", "1:Own encoders|2:Own encoders + barrier each",
            "Hardware rays, Metal 4 queue only. Structure builds, copies and size writes run in encoders of their own, ordered by the queue's fence, as on the Metal 3 queue (which shows clean interiors here). Test: a room by day with Hardware rays; the sky-blue light and blotches should go. Costs a few encoder breaks a frame.", def: "Off"),
     Option("MTL4_RT_SIZE_DIRECT", "Compacted sizes written directly", "1:On|0:Off",
@@ -159,12 +191,20 @@ let rayOptions = [
     Option("ARM64_MSC", "Native ARM64: Rosetta's shader converter", "rosetta:On",
            "Native ARM64 only (no effect on Rosetta 2). Shaders are converted with the converter the Rosetta 2 run uses (D3DMetal's, GPTK 4.0 beta 4) instead of the standalone Metal Shader Converter 4.0.3 in /usr/local/lib. Hardware rays faulted the GPU only on ARM64, where the converter was the one difference. First start recompiles pipelines (another cache folder). Test: Hardware rays on ARM64; the log names the converter and should show no 'mtl4 ... failed' lines.", def: "Off"),
     Option("METAL_RT_FAST_TRACE", "Structures for fast tracing", "1:Top levels|2:Top + static bottom levels|3:Static bottom levels only",
-           "Hardware rays only. Ray structures are built for faster traversal (Metal's prefer-fast-intersection) at the cost of slower builds. Ray programs are about half the GPU time here, so faster traversal can pay. 2 also builds the never-updated bottom levels that way, once. Not measured on any Mac yet.", def: "Off"),
+           "Hardware rays only. Ray structures are built for faster traversal (Metal's prefer-fast-intersection) at the cost of slower builds. Ray programs are about half the GPU time here, so faster traversal can pay. 2 also builds the never-updated bottom levels that way, once. M2 Pro: 1 tinted rooms yellow-green, 3 no gain. A Metal bench showed no change on Apple8.", def: "Off"),
     Option("METAL_RT_TOP_REFIT", "Update top levels in place", "12:12 in a row|6:6 in a row|24:24 in a row",
-           "Hardware rays only. A top-level structure is updated where it stands instead of built again each frame, at most so many times in a row (the game builds five a frame). WinMac's note: 12 saved 0.8 ms on an M5. Updated structures trace a little slower.", def: "Off"),
+           "Hardware rays only. A top-level structure is updated where it stands instead of built again each frame, at most so many times in a row (the game builds five a frame). WinMac's note: 12 saved 0.8 ms on an M5. Updated structures trace a little slower. M2 Pro with the indoor sky fix: GPU fault at start, do not use.", def: "Off"),
     Option("METAL_RT_SKIP_STATIC_TLAS", "Reuse unchanged top levels", "1:On|0:Off",
            "Hardware rays only. A top level whose instances did not change is not built again. Measured here 23 Dec: no gain (14.1 vs 16.0 fps, inside the noise).", def: "Off"),
 ]
+// Local add-on: GPU options measured on other Macs, not yet on M1/M2.
+let m2Options = [
+    Option("SHADER_CLEAN_PASSES", "Shader clean-up passes", "223:All (M4/M5 default)|31:Basic (M1/M2 default)",
+           "WinMac cleans translated shaders with more passes on M4/M5 (same results, less GPU time); M1/M2 kept the basic set only because nobody had measured them. On an M1 Max, all passes with other switches: 15.8 → 19.5 fps. Translates shaders again once (a new cache of several GB).", def: "Default"),
+    Option("METAL_DRAWABLE", "Full-screen picture size", "game:The game's size",
+           "In full screen the final picture is made at the game's size and the window system scales it, instead of at the screen's size (2560x1440 here for a 1280x720 game). Less GPU work in full screen; no change in a window.", def: "Screen size"),
+]
+// Local add-on: speed-ups ported from ZverDVD (Animacustoms/ZverDVD_M1_Max, GPL-3.0), all off unless turned on here.
 let zverdvdOptions = [
     Option("SUBRENDER_WORKERS", "Render workers", "6|4|8",
            "Threads that record the game's draw lists. WinMac's default is 8; ZverDVD uses the Mac's performance cores (6 on an M2 Pro), so no recording waits on an efficiency core.", def: "8"),
@@ -211,7 +251,7 @@ let zverdvdOptions = [
     Option("METAL_MESH_PULL_AHEAD", "Mesh compute runs ahead", "1:On|0:Off",
            "With mesh draws as compute: a 1 GB ring instead of 512 MB, so a pass's compute runs beside the pass before it. Unproven in ZverDVD. Does nothing without the option above.", def: "Off"),
 ]
-private let commonOptions = quick + display + world + screenEffects + advancedGraphics + inputOptions + memoryOptions + zverdvdOptions + rayOptions
+private let commonOptions = quick + display + world + screenEffects + advancedGraphics + inputOptions + memoryOptions + m2Options + zverdvdOptions + rayOptions
 let allOptions = commonOptions + compute + hybrid
 
 // Keep the controller page independent of Wine's input and rumble settings.
@@ -244,20 +284,20 @@ enum PadOptions {
     ]
     static let observers = [
         Option("DUALSENSE_MAP", "Map gestures", "1:On|0:Off", "Enable map drag and pinch. Touchpad click always sends View."),
-        Option("DUALSENSE_AUDIO", "USB audio observer", "1:On|0:Off", "Enables USB playback by default. A muted or unavailable controller output falls back to ordinary vibration."),
+        Option("DUALSENSE_AUDIO", "USB audio observer", "1:On|0:Off", "Enables detailed grip effects over USB or Bluetooth by default. A muted or unavailable controller output falls back to ordinary vibration."),
         Option("DUALSENSE_USB_VOLUME", "Temporary USB volume", "0:Off|1:On", "Raise a silent controller to −12 dB for USB playback. Keep headphones unplugged. Restores the previous level when playback ends."),
-        Option("DUALSENSE_USB_DETAIL", "USB detail enhancement", "1:Standard|2:Strong|0:Off", "Boost quiet wired effects by up to 2.5× or 6×. Both settings preserve full-scale impacts."),
-        Option("DUALSENSE_SPEAKER", "USB speaker trial", "1:On|0:Off", "Enable wired speaker controls in F10. Requires the USB audio observer and USB playback."),
+        Option("DUALSENSE_USB_DETAIL", "USB detail enhancement", "1:Standard|2:Strong|0:Off", "Boost quiet effects by up to 2.5× or 6×. Both settings preserve full-scale impacts."),
+        Option("DUALSENSE_SPEAKER", "USB speaker trial", "1:On|0:Off", "Enable speaker controls in F10, for USB and Bluetooth. Requires the USB audio observer and USB playback."),
         Option("DUALSENSE_TRACE", "Diagnostic trace", "1:On|0:Off", "Write controller activity summaries to the session log.")
     ]
     static let live = [
         Option("DUALSENSE_TOUCHPAD", "Touchpad", "0:Click|1:Map|2:Swipes|3:Both", "Swipes tap the D-pad. Map gestures require the map observer."),
         Option("DUALSENSE_LIGHT_MODE", "Light bar", "0:System|1:Game|2:Custom|3:Off|4:Blue|5:Red|6:Amber|7:White", "Game colors require game effects."),
-        Option("DUALSENSE_AUDIO_MODE", "USB haptics", "0:Off|1:Trace only|2:USB playback", "One compatible wired pad required. F10 shows actual availability and fallback."),
-        Option("DUALSENSE_GAIN", "USB strength", steps, "Lower this for gentler USB vibration. Zero also mutes the controller speaker.")
+        Option("DUALSENSE_AUDIO_MODE", "USB haptics", "0:Off|1:Trace only|2:USB playback", "One DualSense on USB or Bluetooth required. F10 shows actual availability and fallback."),
+        Option("DUALSENSE_GAIN", "USB strength", steps, "Lower this for gentler vibration, also on Bluetooth. Zero also mutes the controller speaker.")
     ]
     static let speaker = [
-        Option("DUALSENSE_CONTROLLER_SPEAKER", "Controller speaker", "1:On|0:Off", "USB only. Turn on to enable wired audio for GPS and phone ringing on the next launch. Bluetooth keeps sound on your Mac."),
+        Option("DUALSENSE_CONTROLLER_SPEAKER", "Controller speaker", "1:On|0:Off", "Turn on to hear GPS and phone ringing from the pad on the next launch, over USB or Bluetooth."),
         Option("DUALSENSE_SCANNER", "Police scanner", "0:Off|1:Dispatch|2:Environmental radio|3:Automatic", "Dispatch plays when the game sends it. Automatic adds nearby radio during quiet periods. Off mutes only the scanner."),
         Option("DUALSENSE_SPEAKER_LEVEL", "Speaker volume", steps, "Zero mutes only the controller speaker.")
     ]
@@ -352,7 +392,7 @@ extension Settings {
         let tip = padValue("WINMAC_DUALSENSE_USB_VOLUME") == "1"
             ? "Temporary USB volume is on. Leave the headphone jack empty."
             : "If the controller volume is at minimum, see Advanced → Temporary USB volume."
-        return "USB only. Check F10 → DualSense → Test speaker after launch. " + tip
+        return "Check F10 → DualSense → Test speaker after launch. " + tip
     }
 
     func padActive(_ key: String, parent: [String: String] = PadOptions.inherited) -> Bool {
@@ -484,7 +524,7 @@ struct Settings: Codable {
     }
 
     func supportsOutput(_ size: String) -> Bool {
-        values["WINMAC_CONSOLE"] == "series-x" || !["2560x1440", "3840x2160"].contains(size)
+        ["series-x", "ps5-pro"].contains(values["WINMAC_CONSOLE"] ?? "") || !["2560x1440", "3840x2160"].contains(size)
     }
 
     var hardwareRays: Bool { values["RAYS"] == "1" }
@@ -567,6 +607,21 @@ struct Settings: Codable {
         MTLGPUFamily(rawValue: 1010).map(device.supportsFamily) ?? false
     } ?? false
 
+    /// Whether the PS5 Pro look is offered: Macs with 24 GB of memory or more. A variable so that the launcher test covers
+    /// both cases on any Mac.
+    static var proLook = ProcessInfo.processInfo.physicalMemory >> 30 >= 24
+
+    /// The Console profile choices listed.
+    var consoleChoices: [(String, String)] {
+        quick[0].choices.filter { $0.0 != "ps5-pro" || Self.proLook }
+    }
+
+    /// Under the Console profile's picker.
+    var consoleHint: String {
+        guard Self.proLook else { return quick[0].hint }
+        return quick[0].hint + " PS5 Pro look is Series X with the game's own picture settings turned up: more distant objects, sharper shadows and, with ray tracing on, full detail reflections. It makes the game prettier, not faster, and needs the most memory. Any other choice puts it all back."
+    }
+
     /// The Upscaler choices listed: the default is FSR 4 Lite already.
     var upscalerChoices: [(String, String)] {
         upscaler.choices.filter { $0.0 != "fsr4-lite" }
@@ -617,7 +672,39 @@ struct Settings: Codable {
             options.removeAll { $0.id.hasPrefix("WINMAC_METALFX_FG") }
         }
         if values["WINMAC_METALFX_FG"] == "0" { options.removeAll { $0.id == "WINMAC_METALFX_FG_CLEAN" } }
+        if values["WINMAC_METALFX_FG"] != "mvfg" { options.removeAll { $0.id.hasPrefix("WINMAC_METALFX_FG_ZVD") } }
+        if values["WINMAC_METALFX_FG"] != "duck" { options.removeAll { $0.id.hasPrefix("WINMAC_METALFX_FG_DUCK") } }
         return options
+    }
+
+    /// Switches that the game takes as on whenever they are there, 0 included. Off means leaving them out.
+    static let onWhenSet: Set<String> = ["WINMAC_METAL_CPU_TIMES", "WINMAC_METAL_NO_CACHE", "WINMAC_METAL_ZERO_SCAN"]
+
+    /// Why an option of `allOptions` is not used now, or nil while it is. Said beside its dimmed menu.
+    func inactiveReason(_ id: String) -> String? {
+        guard !active.contains(where: { $0.id == id }) else { return nil }
+        func name(_ key: String) -> String { allOptions.first { $0.id == key }?.name ?? key }
+        if id == wineRuntime.id { return "Needs macOS 27 or later." }
+        if id.hasPrefix("WINMAC_METALFX_FG") {
+            if !Self.frameGeneration { return "Needs macOS 26 or later." }
+            if fsrMode == nil && values[upscaler.id] ?? "temporal" != "temporal" {
+                return "Needs FSR 4 or MetalFX temporal. Change \(upscaler.name) first."
+            }
+            return "Turn on \(name("WINMAC_METALFX_FG")) first."
+        }
+        if xboxLayout && ["WINMAC_PROMPTS", "WINMAC_ONE_PAD"].contains(id) { return "The Xbox control layout decides this one." }
+        if compute.contains(where: { $0.id == id }) { return "Set \(name("RAYS")) to Compute rays first." }
+        if hybrid.contains(where: { $0.id == id }) { return "Set \(name("RAYS")) to Hybrid first." }
+        return "Not used with your other settings."
+    }
+
+    /// The option that decides a switch in place of a value set by hand under All switches, or nil when that value
+    /// reaches the game. `environment` below leaves out or replaces exactly these.
+    func decider(_ key: String) -> Option? {
+        if ignoredOverrides.contains(key) { return allOptions.first { $0.id == "RAYS" } }
+        if fsrMode != nil && ["WINMAC_FSR4", "WINMAC_FSR4_MODE"].contains(key) { return upscaler }
+        if arm64Translator != nil && ["WINMAC_WINE_ARM64", "WINMAC_ARM64_TRANSLATOR"].contains(key) { return wineRuntime }
+        return nil
     }
 
     var environment: [String: String] {
@@ -632,6 +719,7 @@ struct Settings: Codable {
         for (key, value) in extra where key == "WINEMSYNC" || Self.validCustomKey(key) {
             if !PadOptions.keys.contains(key) { result[key] = value }
         }
+        for key in Self.onWhenSet where result[key] == "0" { result.removeValue(forKey: key) }
         if let translator = arm64Translator {
             result["WINMAC_WINE_ARM64"] = "1"
             result["WINMAC_ARM64_TRANSLATOR"] = translator
@@ -643,6 +731,11 @@ struct Settings: Codable {
             result[upscaler.id] = "temporal"
             result["WINMAC_FSR4"] = "412"
             result["WINMAC_FSR4_MODE"] = mode
+        }
+        // A look saved on a bigger Mac runs as plain Series X where it isn't offered.
+        if result["WINMAC_CONSOLE"] == "ps5-pro" {
+            result["WINMAC_CONSOLE"] = "series-x"
+            if Self.proLook && result["WINMAC_PRO_LOOK"] == nil { result["WINMAC_PRO_LOOK"] = "1" }
         }
         if xboxLayout {
             result["WINMAC_PROMPTS"] = "xbox"

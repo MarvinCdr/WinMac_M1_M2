@@ -19,6 +19,7 @@ mod registry;
 pub mod runtime;
 pub mod settings;
 pub mod speeddrop;
+mod pro_look;
 mod title_fields;
 
 pub use host::HostPolicy;

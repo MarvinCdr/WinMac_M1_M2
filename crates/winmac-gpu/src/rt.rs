@@ -469,6 +469,7 @@ pub(crate) fn built(list: usize, n: u32, descs: *const u8) {
             job.flags &= !0x20;
         }
     }
+    note_repeats(&jobs, false);
     crate::metal::rt::record(list, jobs, false, asks);
 }
 
@@ -482,6 +483,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8) {
     for job in &mut jobs {
         job.flags &= !0x20;
     }
+    note_repeats(&jobs, true);
     crate::metal::rt::record(list, jobs, true, Vec::new());
 }
 
@@ -619,6 +621,105 @@ fn post_asks(d: u64) -> Vec<u64> {
 
 fn count_call(what: usize) {
     count(what, 1);
+}
+
+/// m2pro: `WINMAC_METAL_RT_REPEATS=1`: counts how many bottom levels the title builds or rehydrates with inputs (geometry
+/// descriptions, transforms, and the bytes of their vertex and index buffers) it has built before, so whether keeping
+/// built structures to reuse them would pay. Log only; it hashes each build's buffers on the recording thread (CPU).
+fn repeats_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WINMAC_METAL_RT_REPEATS").is_some_and(|v| v != "0"))
+}
+
+/// The key of a bottom level's inputs, or None where a buffer cannot be read.
+pub(crate) fn repeat_key(job: &Job) -> Option<[u8; 32]> {
+    let mut h = blake3::Hasher::new();
+    h.update(&job.flags.to_le_bytes());
+    let mut chunk = vec![0u8; 1 << 16];
+    let mut take = |h: &mut blake3::Hasher, at: u64, len: u64| -> Option<()> {
+        let mut done = 0;
+        while done < len {
+            let n = (len - done).min(chunk.len() as u64) as usize;
+            if !crate::host::read_into((at + done) as *const u8, &mut chunk[..n]) {
+                return None;
+            }
+            h.update(&chunk[..n]);
+            done += n as u64;
+        }
+        Some(())
+    };
+    for g in &job.geometries {
+        let d = &g.described;
+        for w in [d.flags, d.index_format, d.vertex_format, d.indices, d.vertices, u32::from(d.swap)] {
+            h.update(&w.to_le_bytes());
+        }
+        h.update(&d.stride.to_le_bytes());
+        if let Some((_, t)) = &g.transform {
+            for w in t {
+                h.update(&w.to_le_bytes());
+            }
+        }
+        take(&mut h, d.vb, g.vertex_len)?;
+        if g.index_len > 0 {
+            take(&mut h, d.ib, g.index_len)?;
+        }
+    }
+    Some(*h.finalize().as_bytes())
+}
+
+fn note_repeats(jobs: &[Job], rehydrate: bool) {
+    use std::collections::HashSet;
+    struct State {
+        seen: HashSet<[u8; 32]>,
+        // [build, rehydrate] x [pieces, repeated pieces, triangles, repeated triangles, unreadable]
+        now: [[u64; 5]; 2],
+        all: [[u64; 5]; 2],
+        since: std::time::Instant,
+    }
+    static STATE: std::sync::Mutex<Option<State>> = std::sync::Mutex::new(None);
+    if !repeats_on() {
+        return;
+    }
+    let keys: Vec<(Option<[u8; 32]>, u64)> = jobs
+        .iter()
+        .filter(|j| !j.top && j.flags & 0x20 == 0)
+        .map(|j| (repeat_key(j), j.geometries.iter().map(|g| u64::from(g.triangles())).sum()))
+        .collect();
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let st = st.get_or_insert_with(|| State { seen: HashSet::new(), now: [[0; 5]; 2], all: [[0; 5]; 2], since: std::time::Instant::now() });
+    let r = usize::from(rehydrate);
+    for (key, tris) in keys {
+        let mut add = |c: usize, n: u64| {
+            st.now[r][c] += n;
+            st.all[r][c] += n;
+        };
+        add(0, 1);
+        add(2, tris);
+        match key {
+            None => add(4, 1),
+            Some(k) => {
+                if !st.seen.insert(k) {
+                    add(1, 1);
+                    add(3, tris);
+                }
+            }
+        }
+    }
+    if st.seen.len() > 400_000 {
+        st.seen.clear(); // shortcut: forgets everything past 400k keys (~13 MB); a real cache would evict by age
+    }
+    if st.since.elapsed().as_secs_f64() >= 5.0 {
+        let pct = |a: u64, b: u64| if b == 0 { 0.0 } else { 100.0 * a as f64 / b as f64 };
+        let [b, h] = st.now;
+        let [ab, ah] = st.all;
+        tracing::info!(
+            "metal rt repeats (5 s): builds {} pieces, {:.0}% seen before ({:.0}% of {} triangles); rehydrates {} pieces, {:.0}% seen before ({:.0}% of {} triangles); unreadable {}; since start: builds {:.0}%, rehydrates {:.0}% repeated, {} keys",
+            b[0], pct(b[1], b[0]), pct(b[3], b[2]), b[2], h[0], pct(h[1], h[0]), pct(h[3], h[2]), h[2], b[4] + h[4],
+            pct(ab[1], ab[0]), pct(ah[1], ah[0]), st.seen.len()
+        );
+        st.now = [[0; 5]; 2];
+        st.since = std::time::Instant::now();
+    }
 }
 
 #[cfg(test)]

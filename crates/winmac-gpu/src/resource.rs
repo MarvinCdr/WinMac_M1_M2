@@ -246,7 +246,8 @@ fn footprint(desc: &ResourceDesc) -> Option<AllocationInfo> {
 /// (`crate::twin`) arrives as the very float a draw rasterises; copied into
 /// 24-bit depth it never tested EQUAL against a draw on the RX 6700 XT.
 /// shortcut: a depth bias on such a target counts in float steps, not
-/// 1/65535; scale it if a title's 16-bit depth biased draws show acne.
+/// 1/65536, unless `WINMAC_DEPTH16_BIAS` scales it (`crate::pipeline`'s
+/// `depth16_bias`): elsewhere headlights' shadows showed stripes without.
 pub(crate) fn pc_format(format: u32) -> u32 {
     match format {
         118 => 20,
@@ -2740,6 +2741,7 @@ impl Drop for Resource {
             life::note(h.texture.as_raw() as usize, life::RELEASED, 0, life::holders(&h.texture));
         }
         crate::bindless::forget(std::ptr::from_ref::<Resource>(self) as usize);
+        crate::hair_rows::forget(std::ptr::from_ref::<Resource>(self) as usize);
         if self.desc.dimension != BUFFER {
             LIVE_TEXTURES
                 .lock()
@@ -3294,17 +3296,10 @@ pub(crate) fn test_texture(width: u64, height: u32, format: u32, layout: u32) ->
     test_texture_with(width, height, format, layout, 0)
 }
 
-/// [`test_texture`] with `D3D12_RESOURCE_FLAGS`-like `flags` ([`ResourceDesc::flags`]).
+/// What [`test_texture_with`] makes a texture of.
 #[cfg(test)]
-pub(crate) fn test_texture_with(width: u64, height: u32, format: u32, layout: u32, flags: u32) -> This {
-    let heap = HeapProperties {
-        kind: 1,
-        cpu_pages: 0,
-        pool: 0,
-        creation_nodes: 0,
-        visible_nodes: 0,
-    };
-    let desc = ResourceDesc {
+pub(crate) fn test_texture_desc(width: u64, height: u32, format: u32, layout: u32, flags: u32) -> ResourceDesc {
+    ResourceDesc {
         dimension: 3,
         alignment: 0,
         width,
@@ -3316,7 +3311,20 @@ pub(crate) fn test_texture_with(width: u64, height: u32, format: u32, layout: u3
         sample_quality: 0,
         layout,
         flags,
+    }
+}
+
+/// [`test_texture`] with `D3D12_RESOURCE_FLAGS`-like `flags` ([`ResourceDesc::flags`]).
+#[cfg(test)]
+pub(crate) fn test_texture_with(width: u64, height: u32, format: u32, layout: u32, flags: u32) -> This {
+    let heap = HeapProperties {
+        kind: 1,
+        cpu_pages: 0,
+        pool: 0,
+        creation_nodes: 0,
+        visible_nodes: 0,
     };
+    let desc = test_texture_desc(width, height, format, layout, flags);
     let mut out = std::ptr::null();
     let hr = create_committed(
         std::ptr::null(),
@@ -3330,6 +3338,12 @@ pub(crate) fn test_texture_with(width: u64, height: u32, format: u32, layout: u3
     );
     assert_eq!(hr, S_OK);
     out
+}
+
+/// [`test_texture`] with the `D3D12_RESOURCE_FLAGS` `flags`.
+#[cfg(test)]
+pub(crate) fn test_texture_for(width: u64, height: u32, format: u32, layout: u32, flags: u32) -> This {
+    test_texture_with(width, height, format, layout, flags)
 }
 
 #[cfg(test)]
