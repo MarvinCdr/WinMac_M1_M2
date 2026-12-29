@@ -439,6 +439,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And mesh programs that state their greatest counts (`WINMAC_MESH_EXACT=0`); on, as by default, nothing.
+    let key = if winmac_shader::emit::mesh_exact_enabled() {
+        key
+    } else {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"mesh counts as declared");
+        *h.finalize().as_bytes()
+    };
     // And the four-dword loads (`WINMAC_SHADER_OPT=64`); off, nothing.
     let key = if options.wide_loads {
         let mut h = blake3::Hasher::new();
@@ -1077,10 +1086,10 @@ fn positions_pool() -> bool {
 }
 
 /// Code words of a program to replace before it is translated; the changed program is cached under a key of its own.
-/// `WINMAC_RAIN_LAYER`'s two ([`RAIN_LAYER`]) and `WINMAC_GLASS_SMOOTH`'s one ([`falloff_words`]).
+/// `WINMAC_RAIN_LAYER`'s two ([`RAIN_LAYER`]), `WINMAC_GLASS_SMOOTH`'s one ([`falloff_words`]) and `WINMAC_REFLECT_NEW`'s and `_MOST`'s.
 fn code_edits(container: &[u8]) -> Option<Vec<CodeEdit>> {
     let (rain, glass) = (crate::mac_switches::rain_layer(), crate::mac_switches::glass_smooth());
-    if !rain && glass.is_none() {
+    if !rain && glass.is_none() && !crate::reflect_new::asked() {
         return None;
     }
     let hash = blake3::hash(container).to_hex();
@@ -1088,6 +1097,9 @@ fn code_edits(container: &[u8]) -> Option<Vec<CodeEdit>> {
     let edit = |old: &[u32], new: &[u32], places| CodeEdit { old: bytes(old), new: bytes(new), places };
     if let Some(times) = glass.filter(|_| hash.starts_with(GLASS_RESOLVE)) {
         return Some(falloff_words(times).iter().map(|(old, new, places)| edit(old, new, *places)).collect());
+    }
+    if let Some(edits) = crate::reflect_new::edits(&hash) {
+        return Some(edits.iter().map(|(old, new)| edit(old, new, 1)).collect());
     }
     let of_program = RAIN_LAYER.iter().filter(|(h, ..)| rain && hash.starts_with(h));
     let edits: Vec<_> = of_program.map(|(_, old, new)| edit(&[*old], &[*new], 1)).collect();
@@ -1181,6 +1193,8 @@ pub(crate) fn host_shader_with(
         && winmac_shader::emit::water_fixes_for(&blake3::hash(container).to_hex()[..16]);
     // The fog classifier's fix, through the same mechanism, under its own key.
     let fog = fog_fix_on() && winmac_shader::emit::fog_fix_for(&blake3::hash(container).to_hex()[..16]);
+    // The sun's shadow tiles keep both halves' depths, through the same mechanism, under a key of their own.
+    let tiles = shadow_tile_fix_on() && winmac_shader::emit::shadow_tile_fix_for(&blake3::hash(container).to_hex()[..16]);
     // The makeup blur's reads stop at their view's end (`winmac_shader::emit::with_view_ends`), likewise.
     let bounded = makeup_fix_on() && winmac_shader::emit::view_ends_for(&blake3::hash(container).to_hex()[..16]);
     // The reflections' programs made for the full render size as well, under a key of their own (below).
@@ -1192,7 +1206,7 @@ pub(crate) fn host_shader_with(
             winmac_shader::native::CODE_EDITS.set(edits.clone().unwrap_or_default());
             let make = |full| {
                 winmac_shader::emit::with_postfx_strips(strips, || {
-                    winmac_shader::emit::with_water_fixes(water || fog, || {
+                    winmac_shader::emit::with_water_fixes(water || fog || tiles, || {
                         winmac_shader::emit::with_view_ends(bounded, || {
                                 winmac_shader::emit::with_full_reflections(full, || winmac_shader::emit::translate_with(c, opts))
                             })
@@ -1209,7 +1223,7 @@ pub(crate) fn host_shader_with(
             };
             winmac_shader::native::CODE_EDITS.set(Vec::new());
             if edits.is_some() {
-                tracing::info!(hash = %&blake3::hash(c).to_hex()[..16], changed = winmac_shader::native::CODE_EDITED.take(), "a program changed for WINMAC_RAIN_LAYER or WINMAC_GLASS_SMOOTH translated");
+                tracing::info!(hash = %&blake3::hash(c).to_hex()[..16], changed = winmac_shader::native::CODE_EDITED.take(), "a program changed for WINMAC_RAIN_LAYER, WINMAC_GLASS_SMOOTH or WINMAC_REFLECT_* translated");
             }
             made
         };
@@ -1304,6 +1318,15 @@ pub(crate) fn host_shader_with(
         *h.finalize().as_bytes()
     });
     let build = fogged.as_ref().unwrap_or(build);
+    // A program the shadow tiles' fix changes: its own key over that one.
+    let tiled = tiles.then(|| {
+        tracing::info!(hash = %&blake3::hash(container).to_hex()[..16], "shadow tile fix in this program");
+        let mut h = blake3::Hasher::new();
+        h.update(build);
+        h.update(b"shadow tile waves 1");
+        *h.finalize().as_bytes()
+    });
+    let build = tiled.as_ref().unwrap_or(build);
     // A program whose reads stop at their view's end: its own key over that one.
     let ended = bounded.then(|| {
         tracing::info!(hash = %&blake3::hash(container).to_hex()[..16], "makeup fix in this program");
@@ -1345,6 +1368,18 @@ fn makeup_fix_on() -> bool {
         let on = std::env::var("WINMAC_MAKEUP_FIX").is_ok_and(|v| v.trim() == "1");
         if on {
             tracing::info!("makeup fix (WINMAC_MAKEUP_FIX=1): the makeup blur reads nothing past its view");
+        }
+        on
+    })
+}
+
+/// The shadow tiles' fix, off unless `WINMAC_SHADOW_TILE_WAVES=1` (read once).
+fn shadow_tile_fix_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WINMAC_SHADOW_TILE_WAVES").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("shadow tile fix (WINMAC_SHADOW_TILE_WAVES=1): both halves of a tile give their depths");
         }
         on
     })

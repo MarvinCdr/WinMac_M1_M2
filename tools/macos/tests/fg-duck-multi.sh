@@ -1,6 +1,6 @@
 #!/bin/sh
-# MetalDuck's 3x and 4x (WINMAC_METALFX_FG_DUCK_MULT; fg-duck.h, fg-line.h): each made frame shows its own moment of a moving
-# picture, and what one, two and three of them cost on this GPU.
+# MetalDuck's 1.5x to 6.5x (WINMAC_METALFX_FG_DUCK_MULT; fg-duck.h, fg-line.h): each made frame shows its own moment of a moving
+# picture, and what one to six of them cost on this GPU.
 set -eu
 cd "$(dirname "$0")/../../.."
 t=$(mktemp -d "${TMPDIR:-/tmp}/winmac-duck.XXXXXX")
@@ -99,7 +99,9 @@ static int line_test(void)
     atomic_store(&fg_line_in, 0);
     return 0;
 }
-int main(void) { if (line_test()) return 1; @autoreleasepool {
+int main(void) { if (line_test()) return 1;
+    { int all = 0; for (int i = 0; i < 4; i++) all += fg_multi_next(); if (all != 22) { printf("6.5x made %d frames for 4\n", all); return 1; } }
+    @autoreleasepool {
     double after[FG_MADE_MAX + 1], when[FG_MADE_MAX];
     for (int hz = 60; hz <= 165; hz += 15) for (int ms = 8; ms < 130; ms++) for (int n = 1; n <= FG_MADE_MAX; n++) {
         fg_multi_share(ms * 1e-3, 1.0 / hz, n, after, when);
@@ -174,7 +176,7 @@ int main(void) { if (line_test()) return 1; @autoreleasepool {
     [newer replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:b bytesPerRow:W * 4];
     if (!still_text_ready(W, H, nil)) { puts("the text passes did not build"); return 1; }
     double text[2][FG_MADE_MAX], took_ms[2];
-    for (int i = 0; i < FG_MADE_MAX; i++) when[i] = (i + 1) / 4.0;
+    for (int i = 0; i < FG_MADE_MAX; i++) when[i] = (i + 1) / (FG_MADE_MAX + 1.0);
     for (int keep = 0; keep < 2; keep++) {
         double ms[20];
         for (int round = 0; round < 20; round++) @autoreleasepool {
@@ -208,7 +210,7 @@ int main(void) { if (line_test()) return 1; @autoreleasepool {
             text[keep][i] = away_text(got, truth);
         }
     }
-    printf("text: %.1f %.1f %.1f from the true picture as made, %.1f %.1f %.1f kept whole; %.2f ms more for three frames\n",
+    printf("text: %.1f %.1f %.1f from the true picture as made, %.1f %.1f %.1f kept whole; %.2f ms more for all\n",
            text[0][0], text[0][1], text[0][2], text[1][0], text[1][1], text[1][2], took_ms[1] - took_ms[0]);
     for (int i = 0; i < FG_MADE_MAX; i++) if (!(text[1][i] < text[0][i] * 0.6)) { puts("the text is not kept whole"); return 1; }
     if (wrong) { printf("%d made frames are not at their moment\n", wrong); return 1; }
@@ -218,4 +220,4 @@ int main(void) { if (line_test()) return 1; @autoreleasepool {
 C
 clang -fobjc-arc -O2 -mmacosx-version-min=26.0 -Wall -Wno-unused-function -Wno-unused-variable -Itools/metal/bridge -o "$t/t" "$t/t.m" \
     -framework Metal -framework QuartzCore -framework CoreGraphics -framework Foundation
-WINMAC_FG_ENGINE=duck WINMAC_METALFX_FG_DUCK_GUARD=off WINMAC_METALFX_FG_DUCK_MULT=4 WINMAC_METALFX_FG_DUCK_TEXT=1 "$t/t"
+WINMAC_FG_ENGINE=duck WINMAC_METALFX_FG_DUCK_GUARD=off WINMAC_METALFX_FG_DUCK_MULT=6.5 WINMAC_METALFX_FG_DUCK_TEXT=1 "$t/t"

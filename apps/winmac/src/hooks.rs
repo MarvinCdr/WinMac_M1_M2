@@ -907,7 +907,6 @@ static SETTINGS_APPLY: AtomicUsize = AtomicUsize::new(0);
 static SETTINGS_ASK: AtomicUsize = AtomicUsize::new(0);
 
 extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32) -> u64 {
-    // Our title quality switches (WINMAC_LIGHTING_QUALITY, ...); `applied` below runs `applying` itself.
     write_title_fields(settings);
     // SAFETY: original function with its own arguments.
     let original: extern "system" fn(usize, usize, u32) -> u64 =

@@ -244,6 +244,19 @@ final class Session: ObservableObject {
         run(Settings.setupProcess(root: root, dmg: dmg), setup: true)
     }
 
+    /// "install" or "update" while tools/macos/fork.sh runs.
+    private(set) var forking: String?
+    /// What an update that is done says. The app on disk is the new one from here on.
+    @Published var updated: String?
+
+    /// `part`: "base", "arm64" or "fsr"; nil for all that is missing.
+    func fork(_ what: String, part: String? = nil) {
+        guard !running else { return }
+        forking = what
+        run(Settings.forkProcess(root: root, [what] + (part.map { [$0] } ?? []), dmg: dmg ?? arm64Dmg), setup: true)
+        if !running { forking = nil }
+    }
+
     /// For the Wine that plays. While the native one is chosen but not there, that is the engine's.
     var fsrInstalled: Bool { Settings.fsrInstalled(root: root, arm64: settings.wineArm64 && arm64Installed) }
     var fsrReducedGrid: Bool { Settings.fsrReducedGrid(root: root) }
@@ -287,6 +300,15 @@ final class Session: ObservableObject {
                         self.benchmarking = false
                         // The Benchmarks page shows the result, or why there is none.
                         self.status = proc.terminationStatus == 0 ? "Benchmark finished" : "Benchmark without a score"
+                        return
+                    }
+                    if let what = self.forking {
+                        self.forking = nil
+                        let done = proc.terminationStatus == 0
+                        self.status = done ? "Idle" : what == "update" ? "Update stopped" : "Install stopped"
+                        let said = self.output.components(separatedBy: "\n").last { $0.hasPrefix("RESULT ") }.map { String($0.dropFirst(7)) }
+                        if done && (what == "update" || said?.hasPrefix("Updated") == true) { self.updated = said ?? "Updated." }
+                        else { self.error = said ?? "It stopped. See Log for details." }
                         return
                     }
                     if self.installingEngine {

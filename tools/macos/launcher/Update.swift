@@ -115,86 +115,69 @@ struct UpdateError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+/// This fork's updates (tools/macos/fork.sh). Of the original WinMac only the number of its newest `Release` is read, to
+/// warn: its own updater would put the original in place of this fork, so the app never runs it.
 @MainActor
 final class Updater: ObservableObject {
-    @Published var available: Release?
+    /// The fork has a newer version than this folder.
+    @Published var available = false
     @Published var checking = false
-    @Published var installing = false
+    /// What an update would do, for the player to say yes to.
+    @Published var offer: String?
     @Published var notice: String?
+    /// An official WinMac newer than the one this fork is made from, for the warning not to install it here.
+    @Published var official: String?
+    private static let seen = "officialReleaseSeen"
     private var started = false
 
-    /// HTTPS Git mirrors (one per line in mirrors.txt), asked when GitHub does not answer.
-    static var mirrors: [String] {
-        guard let url = Bundle.main.url(forResource: "mirrors", withExtension: "txt"),
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        return text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { $0.hasPrefix("https://") }
-    }
-
     func check(manual: Bool = false) {
-        guard !checking, !installing, manual || !started else { return }
+        guard !checking, manual || !started else { return }
         started = true
         checking = true
+        Task { await lookAtOfficial() }
         Task {
-            defer { checking = false }
-            let readyBuilt = FileManager.default.fileExists(atPath: root.appendingPathComponent("target/engine/engine.json").path)
-            guard let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else {
-                if manual { notice = "Can’t read the installed version." }
-                return
-            }
-            do {
-                let url = URL(string: "https://api.github.com/repos/sahib453/WinMac/releases/latest")!
-                let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-                let (data, response) = try await URLSession.shared.data(for: request)
-                try Release.validate(response)
-                let release = try JSONDecoder().decode(Release.self, from: data)
-                let newer = release.newer(than: version)
-                available = newer && release.fits(readyBuilt: readyBuilt) ? release : nil
-                if manual && available == nil {
-                    notice = newer ? "WinMac \(release.tag_name) is out, but its ready-built engine is not there yet. Try again later."
-                        : "WinMac v\(version) is up to date."
-                }
-            } catch {
-                // GitHub did not answer: ask the mirrors, in order, for a newer signed release tag. They need Git and a
-                // build, which a Mac with the ready-built engine may not have.
-                if readyBuilt {
-                    if manual { notice = error.localizedDescription }
-                    return
-                }
-                for mirror in Self.mirrors {
-                    guard let output = await Release.tags(at: mirror) else { continue }
-                    let release = Release.newest(lsRemote: output, mirror: mirror)
-                    available = release.flatMap { $0.newer(than: version) ? $0 : nil }
-                    if manual && available == nil {
-                        notice = "WinMac v\(version) is up to date. GitHub didn’t answer, so a mirror was checked."
-                    }
-                    return
-                }
-                if manual { notice = error.localizedDescription }
+            let state = await Task.detached { Self.state() }.value
+            checking = false
+            available = state == "new"
+            guard manual else { return }
+            switch state {
+            case "new": offer = "A newer WinMac_M1_M2 is out. Its sources are downloaded and what you have installed is built again from them. It can take from a few minutes to about an hour. Your settings, saves and game stay."
+            case "unbuilt": offer = "This folder has the newest sources, but WinMac did not build them itself. Updating builds what you have installed again; finished parts are skipped. Your settings, saves and game stay."
+            case "zip": offer = "This folder was downloaded as a ZIP. Updating gets the newest WinMac_M1_M2 and builds what you have installed again. Files that you changed are kept in the target folder. Your settings, saves and game stay."
+            case "current": notice = "You have the newest WinMac_M1_M2. Nothing to do."
+            case "own": notice = "This folder has changes of its own that WinMac_M1_M2 does not have, so there is nothing to update here."
+            default: notice = "GitHub did not answer. Try again later."
             }
         }
     }
 
-    func install() {
-        guard let release = available, !installing, !checking,
-              let resources = Bundle.main.resourceURL else { return }
-        installing = true
-        Task {
-            do {
-                try await release.install(in: root, resources: resources)
-                available = nil
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.createsNewApplicationInstance = true
-                do {
-                    _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
-                    NSApp.terminate(nil)
-                } catch {
-                    notice = "Update installed. Quit and reopen WinMac.app to finish."
-                }
-            } catch {
-                notice = "Update failed. \(error.localizedDescription)"
-            }
-            installing = false
-        }
+    /// Quiet when GitHub does not answer: this is only a warning.
+    private func lookAtOfficial() async {
+        guard let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+              let url = URL(string: "https://api.github.com/repos/sahib453/WinMac/releases/latest"),
+              let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 15)),
+              (try? Release.validate(response)) != nil,
+              let release = try? JSONDecoder().decode(Release.self, from: data),
+              release.newer(than: version), UserDefaults.standard.string(forKey: Self.seen) != release.tag_name else { return }
+        official = release.tag_name
+    }
+
+    func dismissOfficial() {
+        UserDefaults.standard.set(official, forKey: Self.seen)
+        official = nil
+    }
+
+    nonisolated private static func state() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [root.appendingPathComponent("tools/macos/fork.sh").path, "check"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        guard (try? process.run()) != nil else { return nil }
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) : nil
     }
 }

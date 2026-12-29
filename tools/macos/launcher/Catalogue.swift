@@ -139,13 +139,14 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     private static let pictureKeys = ["WINMAC_OUTPUT", "WINMAC_UPSCALER_MODE", "WINMAC_FRAME_RATE", "WINMAC_FIDELITYFX_METALFX", "RAYS", "WINMAC_COMPUTE_PACK",
                                   "WINMAC_BVH_BRANCH", "RAYS_PLUS", "WINMAC_METALFX_FG", "WINMAC_METALFX_FG_CLEAN", "WINMAC_METALFX_FG_EVEN", "WINMAC_METALFX_FG_ZVD_EDGE", "WINMAC_METALFX_FG_ZVD_RIM", "WINMAC_METALFX_FG_DUCK_MULT", "WINMAC_METALFX_FG_DUCK_TEXT", "WINMAC_METALFX_FG_DUCK_GUARD", "WINMAC_METALFX_FG_DUCK_FLOW", "WINMAC_CONSOLE",
                                   "WINMAC_HDR", "WINMAC_HDR_SCENE_WHITE", "WINMAC_HDR_SHADOWS", "WINMAC_METAL_ASPECT_16_9", "WINMAC_METAL_PRESENT_FILTER", "WINMAC_METAL_RETINA"]
-    private static let gameKeys = ["WINMAC_SETTINGS_MENU", "WINMAC_METAL_FPS_OVERLAY", "WINMAC_METAL_HUD_SCALE"]
+    private static let gameKeys = ["WINMAC_SETTINGS_MENU", "WINMAC_METAL_FPS_OVERLAY", "WINMAC_METAL_HUD_SCALE", "WINMAC_APP", "WINMAC_METAL_QUIT_KEY"]
     private static let speedKeys = ["WINMAC_WINE_RUNTIME", "WINMAC_SET", "WINMAC_PREWARM"]
     private static let rayShadows = "WINMAC_GXML_rtDynamicShadows"
     // m2pro: the Rays tab in groups; a group's heading shows above its first option.
     private static let rayGroups: [(String, [String])] = [
         ("Indoor sky fix (M1/M2)", ["WINMAC_MTL4_RT_M3", "WINMAC_MTL4_RT_M3_LEAN", "WINMAC_MTL4_RT_M3_SPLIT", "WINMAC_METAL_RT_FAST_BUILD"]),
         ("Ray structures", ["WINMAC_METAL_RT_WORLD", "WINMAC_METAL_RT_KEEP_MB"]),
+        ("Reflections", ["WINMAC_REFLECT_MOST"]),
         ("The game's ray quality", ["WINMAC_LIGHTING_QUALITY", "WINMAC_TITLE_GI", rayShadows]),
         ("Diagnostics and older fixes", ["WINMAC_MTL4_CLAMP_BARRIER", "WINMAC_TITLE_DUMP", "WINMAC_MTL4_RT_SYNC", "WINMAC_MTL4_RT_SIZE_DIRECT", "WINMAC_METAL_RT_ASK_PERCENT", "WINMAC_ARM64_MSC"]),
         ("Tried here, not recommended on M2", ["WINMAC_METAL_RT_GOOD_BUILD", "WINMAC_METAL_RT_FAST_TRACE", "WINMAC_METAL_RT_TOP_REFIT", "WINMAC_METAL_RT_SKIP_STATIC_TLAS"]),

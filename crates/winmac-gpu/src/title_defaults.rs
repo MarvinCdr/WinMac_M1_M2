@@ -39,10 +39,10 @@ pub fn built_in() -> Defaults {
                 .into(),
         ),
         no_depth_write: None,
-        // The water's four kinds (`crate::texback`), and the phone camera's photo: the title draws it into a
+        // The water's nine kinds (`crate::texback`), and the phone camera's photo: the title draws it into a
         // 960x536 R8G8B8A8_UNORM texture of a linear layout and encodes the gallery's JPEG from that memory on the
         // CPU, which read zeros (black photos) while the texels stayed in the host texture.
-        texture_back: Some("256x256f41,256x256f16,64x64f16,128x128f36,960x536f28".into()),
+        texture_back: Some("256x256f41,256x256f16,64x64f16,128x128f36,256x256f61,64x64f50,2048x128f62,4096x64f62,4096x64f57,960x536f28".into()),
         // The particle effects' programs: without their bounds checks one mission ended the title each time
         // (`crate::pipeline::metal::PARTICLES_PAST_THE_END`).
         bounds_for: Some("particles".into()),

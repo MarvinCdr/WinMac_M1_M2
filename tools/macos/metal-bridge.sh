@@ -723,7 +723,7 @@ static void mtl4_cmd_init(void);
 static int mtl4_fx_enabled(void);
 static void mtl4_fg_project_release(void);
 static void mtl4_sync_to_m3(id<MTLCommandBuffer> m3_cb);
-static void mtl4_sync_from_m3(id<MTLCommandBuffer> m3_cb);
+static u64 mtl4_sync_from_m3(id<MTLCommandBuffer> m3_cb);
 struct present_args;
 static id<MTLTexture> fg_line_real(int *place);
 static void fg_line_give_back(int place);
@@ -777,7 +777,7 @@ static NTSTATUS init(void *p)
 #if WINMAC_HAVE_MFX_FG
             if (@available(macOS 26.0, *)) {
                 const char *opt = getenv("WINMAC_METALFX_FG_PROJECT");
-                fg_project_enabled = opt && !strcmp(opt, "1") && (gpu_family == 1007 || gpu_family == 1008 || gpu_family == 1010);
+                fg_project_enabled = opt && !strcmp(opt, "1") && gpu_family >= 1007;
                 const char *scene_opt = getenv("WINMAC_METALFX_FG_SCENE");
                 fg_scene_enabled = fg_project_enabled && scene_opt && !strcmp(scene_opt, "1");
                 fg_ui_split_enabled = fg_ui_split_env(fg_project_enabled, getenv("WINMAC_METALFX_FG_UI_SPLIT"));
@@ -2427,6 +2427,7 @@ static BOOL fg_drawable_fallback(void)
 }
 
 static void mfx_prewarm(void);
+#include "fg-triple.h"
 #include "command-errors.h"
 
 static NTSTATUS present(void *p)
@@ -2455,16 +2456,22 @@ static NTSTATUS present(void *p)
         u64 before_fg = pace_on() ? now_ns() : 0;
         int line = -1;
         id<MTLTexture> line_real = replay_request(a->frame) ? nil : fg_line_real(&line); // MetalDuck's 3x and 4x (fg-line.h)
-        id<CAMetalDrawable> drawable_interp = want_fg && !line_real ? [layer nextDrawable] : nil;
+        // Three pictures a frame are drawn into textures, and a thread of their own takes the drawables (fg-triple.h).
+        BOOL triple = !line_real && fg3_on() && mfx_fg_enabled && mfx_fg_ok && mfx_fg_mtl4_ok && a->texture && fg_project_enabled && fg_settle_mode() == 1
+            && mtl4_cmd_active() && mtl4_fx_enabled() && !replay_request(a->frame) && !frame_levels_on();
+        if (!triple) fg3_drain();
+        int set3 = triple ? fg3_take() : -1;
+        if (triple && set3 < 0) { triple = NO; fg3_drain(); }
+        id<CAMetalDrawable> drawable_interp = want_fg && !triple && !line_real ? [layer nextDrawable] : nil;
         u64 before_real = before_fg && want_fg ? now_ns() : before_fg;
-        id<CAMetalDrawable> drawable = line_real ? nil : [layer nextDrawable];
+        id<CAMetalDrawable> drawable = triple || line_real ? nil : [layer nextDrawable];
         a->waited_ns = now_ns() - asked;
         u64 real_ns = asked + a->waited_ns - before_real;
         if (!drawable && drawable_interp && fg_drawable_fallback()) {
             drawable = drawable_interp;
             drawable_interp = nil;
         }
-        if (!drawable && !line_real) {
+        if (!drawable && !line_real && set3 < 0) {
             if (before_fg) pace_frame(a->frame, a->pipes_left, before_real-before_fg, real_ns, 0);
             if (fg_project_enabled || fg_ui_split_enabled || fg_pass_capture_enabled()) {
                 pthread_mutex_lock(&submit_lock);
@@ -2483,7 +2490,7 @@ static NTSTATUS present(void *p)
             a->cpu_ns = now_ns() - start;
             return 0;
         }
-        id<MTLTexture> target = line_real ?: drawable.texture;
+        id<MTLTexture> target = line_real ?: set3 >= 0 ? fg3_sets[set3].tex[2] : drawable.texture;
         BOOL fit = picture_fit_enabled();
         id<MTLTexture> picture = a->texture ? OBJ(a->texture) : nil;
         if (picture) atomic_store_explicit(&picture_size, (u64)picture.width << 32 | picture.height, memory_order_relaxed);
@@ -2509,6 +2516,19 @@ static NTSTATUS present(void *p)
         // be committed in the order its fence waits were encoded, or one
         // waits for an update committed after it and the queue stalls.
         pthread_mutex_lock(&submit_lock);
+        if (set3 >= 0) {
+            fg3_now = set3;
+            fg3_sent = NO;
+            BOOL done = present_mtl4_body(a, nil, nil, -1, NO, target, fit, viewport, pipeline, start, before_fg, before_real, real_ns);
+            // (the presenting thread alone reads and writes these two; the body lets go of the lock)
+            fg3_now = -1;
+            if (!fg3_sent) { fg3_written(fg3_sets[set3].writes, NO); fg3_give_up(set3); }
+            if (!done) {
+                pthread_mutex_unlock(&submit_lock);
+                a->cpu_ns = now_ns() - start;
+            }
+            return 0;
+        }
         if (mtl4_cmd_active() && mtl4_fx_enabled()
             && !replay_request(a->frame) && !frame_levels_on()) {
             if (present_mtl4_body(a, drawable, drawable_interp, line, line_real && want_fg, target, fit, viewport,
@@ -3394,6 +3414,31 @@ static int ir_compute_nobounds(void)
 
 static uint64_t ir_stage_flags(uint64_t base, int mode, int compute_nobounds);
 
+// WINMAC_METAL_MESH_PULL=all: mesh programs alone are converted without position invariance (16), so that their
+// positions are those of their compute forms, whose positions are no output. Set per thread by convert_as_ex, from the
+// container's program kind (13), and read by ir_stage_flags, which the cache's key and the converter pool follow.
+static _Thread_local int converting_mesh;
+static int mesh_pull_all(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("WINMAC_METAL_MESH_PULL"); on = e && strcmp(e, "all") == 0; }
+    return on;
+}
+static int dxil_is_mesh(const uint8_t *p, u64 len)
+{
+    uint32_t n, at, size, version;
+    if (len < 32 || memcmp(p, "DXBC", 4)) return 0;
+    memcpy(&n, p + 28, 4);
+    for (uint32_t i = 0; i < n && 32 + 4ull * i + 4 <= len; i++) {
+        memcpy(&at, p + 32 + 4ull * i, 4);
+        if ((u64)at + 12 > len || memcmp(p + at, "DXIL", 4)) continue;
+        memcpy(&size, p + at + 4, 4);
+        memcpy(&version, p + at + 8, 4);
+        return size >= 4 && version >> 16 == 13;
+    }
+    return 0;
+}
+
 static uint64_t ir_compat_flags(void)
 {
     static int native_samples = -1;
@@ -3448,6 +3493,7 @@ enum { PLAIN = 0, EMULATED_VERTEX = 1, EMULATED_GEOMETRY = 2, COMPUTE_PLAIN = 3 
 static uint64_t ir_stage_flags(uint64_t base, int mode, int compute_nobounds)
 {
     uint64_t flags = base;
+    if (converting_mesh && mesh_pull_all()) flags &= ~(uint64_t)16;
     if (mode == COMPUTE_PLAIN && compute_nobounds) {
         flags &= ~(uint64_t)1;
     }
@@ -3533,24 +3579,7 @@ static NSString *ir_cache_key(u64 dxil, u64 len, int mode, int dual)
 
 #include "msc-pool.h"
 
-static id<MTLLibrary> ir_load_file(NSString *path, uint32_t magic, NSString **out_entry, NSString **out_reflected)
-{
-    NSData *blob = [NSData dataWithContentsOfFile:path];
-    if (blob.length < 16) return nil;
-    const uint8_t *p = (const uint8_t *)blob.bytes;
-    uint32_t h[4];
-    memcpy(h, p, 16);
-    if (h[0] != magic || (size_t)16 + h[1] + h[2] + h[3] != blob.length || h[1] == 0 || h[3] == 0) return nil;
-    NSString *e_str = [[NSString alloc] initWithBytes:p + 16 length:h[1] encoding:NSUTF8StringEncoding];
-    NSString *j_str = h[2] ? [[NSString alloc] initWithBytes:p + 16 + h[1] length:h[2] encoding:NSUTF8StringEncoding] : nil;
-    dispatch_data_t data = dispatch_data_create(p + 16 + h[1] + h[2], h[3], NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-    NSError *lib_err = nil;
-    id<MTLLibrary> lib = [device newLibraryWithData:data error:&lib_err];
-    if (!lib || !e_str) return nil;
-    *out_entry = e_str;
-    *out_reflected = j_str;
-    return lib;
-}
+#include "ir-library.h"
 
 // Converts one DXIL container (carrying its root signature) to a Metal
 // function; with `json`, the converter's reflection as text. The emulated
@@ -3564,6 +3593,7 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
                                      char *err, size_t errlen, NSString **json, struct converted_fn *out_fn)
 {
     static const uint32_t IR_MAGIC = 0x564D4952u; // "VMIR"
+    converting_mesh = mesh_pull_all() && dxil_is_mesh((const uint8_t *)(uintptr_t)dxil, len);
     NSString *key = ir_cache_key(dxil, len, mode, dual);
     id<MTLLibrary> library = nil;
     NSString *entry = nil, *reflected = nil;
@@ -3749,6 +3779,15 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
             NSString *tmp = [NSString stringWithFormat:@"%@.tmp.%d.%llu", file_path, (int)getpid(), (u64)(uintptr_t)pthread_self()];
             if ([out_blob writeToFile:tmp atomically:NO]) {
                 rename(tmp.UTF8String, file_path.UTF8String);
+                // The library just made holds a copy of its data: the file takes its place.
+                NSString *e2 = nil, *r2 = nil;
+                id<MTLLibrary> lean = lean_libraries() ? ir_load_file(file_path, IR_MAGIC, &e2, &r2) : nil;
+                if (lean) {
+                    library = lean;
+                    os_unfair_lock_lock(&ir_cache_lock);
+                    ir_cache[key] = @[library, entry, reflected ?: @""];
+                    os_unfair_lock_unlock(&ir_cache_lock);
+                }
             } else {
                 unlink(tmp.UTF8String);
             }
@@ -5342,7 +5381,17 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
     static id<MTLComputePipelineState> made[8];
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        ambient_cells = [device newBufferWithLength:(2 * 2304 + 2 + 2 * 144) * 16 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+        // WINMAC_METAL_AMBIENT_BH: exact-centroid Barnes-Hut multipole gather (4x4 cell blocks).
+        // WINMAC_METAL_AMBIENT_HOLD_EARLY: exact lower-bound early-exit in ambient_hold (cloth) and ambient_hold_f.
+        // Enabled by default on Apple family 9 (measured on Apple M3 Pro only); preserve previous behavior on
+        // other GPU families until validated.
+        const char *bh = getenv("WINMAC_METAL_AMBIENT_BH");
+        int bhMode = (bh && bh[0]) ? atoi(bh) : (gpu_family == 1009 || gpu_family == 1008 ? 1 : 0);
+        ambient_bh_enabled = (bhMode > 0);
+        int bhInvTheta2 = (bhMode >= 2) ? 16 : 9;
+        const char *holdEarly = getenv("WINMAC_METAL_AMBIENT_HOLD_EARLY");
+        BOOL useHoldEarly = (holdEarly && holdEarly[0]) ? (strcmp(holdEarly, "0") != 0) : (gpu_family == 1009 || gpu_family == 1008);
+        ambient_cells = [device newBufferWithLength:(2 * 2304 + 2 + (ambient_bh_enabled ? 4 : 2) * 144) * 16 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
         ambient_points = [device newBufferWithLength:160 * 90 * 48 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
         if (ambient_cells) { memset(ambient_cells.contents, 0, ambient_cells.length); make_resident(ambient_cells); }
         if (ambient_points) { memset(ambient_points.contents, 0, ambient_points.length); make_resident(ambient_points); }
@@ -5366,7 +5415,12 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
         co.preprocessorMacros = @{@"AMBIENT_RECIP": @(useRecip ? 1 : 0), @"AMBIENT_SHADE": @(useShade ? 1 : 0),
                                   @"AMBIENT_UNROLL_AO": @(ambient_unroll_ao),
                                   @"AMBIENT_FAST_TRIG": @(useFastTrig ? 1 : 0),
-                                  @"AMBIENT_UNROLL": @(useUnroll ? 1 : 0), @"AMBIENT_SIMD_MEAN": @(ambient_simd_mean)};
+                                  @"AMBIENT_UNROLL": @(useUnroll ? 1 : 0), @"AMBIENT_SIMD_MEAN": @(ambient_simd_mean),
+                                  @"AMBIENT_BH": @(ambient_bh_enabled ? 1 : 0),
+                                  @"AMBIENT_BH_INV_THETA2": @(bhInvTheta2),
+                                  @"AMBIENT_HOLD_EARLY": @(useHoldEarly ? 1 : 0)};
+        if (ambient_bh_enabled)
+            fprintf(stderr, "winmac_metal: ambient Barnes-Hut multipole enabled (WINMAC_METAL_AMBIENT_BH=%d, inv_theta2=%d)\n", bhMode >= 2 ? 2 : 1, bhInvTheta2);
         if (useFastTrig)
             fprintf(stderr, "winmac_metal: ambient fast trig and coarse recip enabled (WINMAC_METAL_AMBIENT_FAST_TRIG=1)\n");
         if (useUnroll)
@@ -5536,7 +5590,7 @@ static id<MTLComputePipelineState> clamp_batch_pipeline(void)
 struct clamp_job {
     u64 in_gpu;
     u64 count_gpu;
-    uint32_t out_off, kind, stride, records, counted, widest, vertices, _pad;
+    uint32_t out_off, kind, stride, records, counted, widest, vertices, least;
 };
 _Static_assert(sizeof(struct clamp_job) == 48, "clamp_job must match MSL ClampJob (48 bytes)");
 
@@ -5761,6 +5815,22 @@ static id<MTLBuffer> pull_ring(void)
                              : "wait for the vertex stage of the last pulled pass");
     });
     return pull_ring_buf;
+}
+
+// Every 5 s of pulled passes: what the prep counted since the last line. A draw left out drew nothing: its pass's
+// vertices did not fit the ring.
+static void pull_report(void)
+{
+    static _Atomic u64 passes, due;
+    static uint32_t was[PH_WORDS];
+    atomic_fetch_add(&passes, 1);
+    u64 now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), at = atomic_load(&due);
+    if (now < at || !atomic_compare_exchange_strong(&due, &at, now + 5000000000ull) || !pull_head_buf) return;
+    const uint32_t *h = (const uint32_t *)pull_head_buf.contents;
+    uint32_t d[PH_WORDS];
+    for (int i = 0; i < PH_WORDS; i++) { uint32_t v = h[i]; d[i] = v - was[i]; was[i] = v; }
+    fprintf(stderr, "winmac_metal: mesh pull (5 s): %llu passes, %u draws, %u empty, %u thread groups, LEFT OUT %u, largest pass %u MiB\n",
+            atomic_exchange(&passes, 0), d[PH_DRAWS], d[PH_EMPTY], d[PH_GROUPS], d[PH_OVERFLOWS], h[PH_PASS_MOST] >> 20);
 }
 
 #include "clamp-drain.h"
@@ -6249,9 +6319,12 @@ static struct {
     // Compute encoders summed by their first pipeline: encoders, dispatches, those with more than one pipeline, ms.
     struct { u64 pipe, enc, calls, mixed; double ms; uint32_t gx, gy, gz, tx, ty, tz; } pp[2048];
     // Render passes summed by size and first pipeline: indirect records, colour targets, those loaded, the tile's width.
-    struct { u64 pipe, passes, draws, records, pipes; double ms, most; uint32_t w, h, colours, loads, tile; } rp[512];
+    struct { u64 pipe, passes, draws, records, pipes; double ms, most, vert; uint32_t w, h, colours, loads, tile; } rp[512];
+    // Between one timed encoder's end and the next one's start in a submission, by what they are (0 compute, 1 render): ms, how many, those with untimed copies.
+    struct { double ms; u64 n, copies; } gap[2][2];
 } gt;
-static void gt_account_timestamps(const uint64_t *t, const struct gt_rec *rec, int n, int raw_ticks)
+// (`vert`: when each render pass's vertices were done, Metal 4 only, else null.)
+static void gt_account_timestamps(const uint64_t *t, const uint64_t *vert, const struct gt_rec *rec, int n, int raw_ticks)
 {
     if (!t || n <= 0) return;
     MTLTimestamp cpu = 0, gpu = 0;
@@ -6315,6 +6388,11 @@ static void gt_account_timestamps(const uint64_t *t, const struct gt_rec *rec, i
             double ms = (double)(b - a) * ns_per_tick / 1e6;
             int k = rec[i].kind;
             gt.ms[k] += ms; gt.enc[k]++; gt.calls[k] += rec[i].calls;
+            if (i + 1 < n && t[2 * i + 2] != ~0ull && t[2 * i + 2] > b) {
+                const int next = rec[i + 1].kind & 1;
+                gt.gap[k & 1][next].ms += (double)(t[2 * i + 2] - b) * ns_per_tick / 1e6; gt.gap[k & 1][next].n++;
+                gt.gap[k & 1][next].copies += (rec[i + 1].pre_copies | rec[i + 1].pre_fills | rec[i + 1].pre_tex) != 0;
+            }
             if (k == 1) {
                 int b = -1;
                 for (int j = 0; j < 12; j++) if (gt.sz[j].passes && gt.sz[j].w == rec[i].w && gt.sz[j].h == rec[i].h) { b = j; break; }
@@ -6324,6 +6402,7 @@ static void gt_account_timestamps(const uint64_t *t, const struct gt_rec *rec, i
                     if (gt.rp[j].passes && (gt.rp[j].pipe != rec[i].pipe || gt.rp[j].w != rec[i].w || gt.rp[j].h != rec[i].h || gt.rp[j].colours != rec[i].gx)) continue;
                     gt.rp[j].pipe = rec[i].pipe; gt.rp[j].w = rec[i].w; gt.rp[j].h = rec[i].h; gt.rp[j].colours = rec[i].gx; gt.rp[j].loads = rec[i].gy; gt.rp[j].tile = rec[i].gz;
                     gt.rp[j].passes++; gt.rp[j].draws += rec[i].calls; gt.rp[j].records += rec[i].tx; gt.rp[j].pipes += rec[i].pipes; gt.rp[j].ms += ms; if (ms > gt.rp[j].most) gt.rp[j].most = ms;
+                    if (vert && vert[i] && vert[i] != ~0ull && vert[i] > a) gt.rp[j].vert += (double)((vert[i] < b ? vert[i] : b) - a) * ns_per_tick / 1e6;
                     break;
                 }
             }
@@ -6385,12 +6464,16 @@ static void gt_account_timestamps(const uint64_t *t, const struct gt_rec *rec, i
             int best = 0;
             for (int j = 1; j < 512; j++) if (gt.rp[j].ms > gt.rp[best].ms) best = j;
             if (gt.rp[best].ms <= 0) break;
-            fprintf(stderr, "winmac_metal:   pass by first pipeline %#llx %ux%u: %.1f ms in %llu passes (longest %.2f), %llu draws, %llu indirect records, %llu pipelines, %u colours (%u loaded), tile %u\n",
-                    gt.rp[best].pipe, gt.rp[best].w, gt.rp[best].h, gt.rp[best].ms, gt.rp[best].passes, gt.rp[best].most, gt.rp[best].draws, gt.rp[best].records, gt.rp[best].pipes,
+            fprintf(stderr, "winmac_metal:   pass by first pipeline %#llx %ux%u: %.1f ms (vertices %.1f) in %llu passes (longest %.2f), %llu draws, %llu indirect records, %llu pipelines, %u colours (%u loaded), tile %u\n",
+                    gt.rp[best].pipe, gt.rp[best].w, gt.rp[best].h, gt.rp[best].ms, gt.rp[best].vert, gt.rp[best].passes, gt.rp[best].most, gt.rp[best].draws, gt.rp[best].records, gt.rp[best].pipes,
                     gt.rp[best].colours, gt.rp[best].loads, gt.rp[best].tile);
             gt.rp[best].ms = 0;
         }
         memset(gt.rp, 0, sizeof gt.rp);
+        if (gt.last_ns) fprintf(stderr, "winmac_metal: between encoders (5 s; how many, those with untimed copies): compute to compute %.1f ms (%llu, %llu), compute to render %.1f (%llu, %llu), render to compute %.1f (%llu, %llu), render to render %.1f (%llu, %llu)\n",
+            gt.gap[0][0].ms, gt.gap[0][0].n, gt.gap[0][0].copies, gt.gap[0][1].ms, gt.gap[0][1].n, gt.gap[0][1].copies,
+            gt.gap[1][0].ms, gt.gap[1][0].n, gt.gap[1][0].copies, gt.gap[1][1].ms, gt.gap[1][1].n, gt.gap[1][1].copies);
+        memset(gt.gap, 0, sizeof gt.gap);
         memset(gt.pp, 0, sizeof gt.pp);
         memset(gt.sz, 0, sizeof gt.sz);
         memset(gt.ms, 0, sizeof gt.ms); memset(gt.enc, 0, sizeof gt.enc); memset(gt.calls, 0, sizeof gt.calls);
@@ -6402,7 +6485,7 @@ static void gt_account(id<MTLCounterSampleBuffer> sb, const struct gt_rec *rec, 
 {
     NSData *data = [sb resolveCounterRange:NSMakeRange(0, 2 * (NSUInteger)n)];
     if (!data || data.length < 16 * (NSUInteger)n) return;
-    gt_account_timestamps((const uint64_t *)data.bytes, rec, n, 0);
+    gt_account_timestamps((const uint64_t *)data.bytes, NULL, rec, n, 0);
 }
 
 static int bindings_enabled(void)
@@ -6964,7 +7047,7 @@ static NTSTATUS submit(void *p)
                                             .counted = co[5] != 0,
                                             .widest = (uint32_t)co[7],
                                             .vertices = 0,
-                                            ._pad = 0,
+                                            .least = 0,
                                         };
                                         clamped_at[sk] = out_off;
                                     }
@@ -7232,7 +7315,7 @@ static NTSTATUS submit(void *p)
                 break;
             }
             case K_SPATIAL_UPSCALE: {
-                if (len != 11) { ok = 0; break; }
+                if (len != 7) { ok = 0; break; }
                 id<MTLTexture> src_tex = OBJ(o[0]);
                 id<MTLTexture> dst_tex = OBJ(o[1]);
                 if (!src_tex || !dst_tex) { ok = 0; break; }
@@ -7945,7 +8028,7 @@ static NTSTATUS submit(void *p)
                                         .counted = c[5] != 0,
                                         .widest = (uint32_t)c[7],
                                         .vertices = (uint32_t)(c[0] >= 4 ? c[8] : c[0] == 0 ? c[9] : 0), // (kind 0: 1 for WINMAC_METAL_RECT_VERTEX)
-                                        ._pad = 0,
+                                        .least = c[0] >= 3 ? 0 : least_vertices(c[8]), // (4 and 5, a geometry stage: groups are counted from whole primitives)
                                     };
                                     clamped_at[k] = out_off;
                                 }
@@ -8437,6 +8520,7 @@ static NTSTATUS submit(void *p)
                 render_dirty = 1;
                 FP_COUNT(fp_rp);
                 FP_ADD(fp_rp, o[3]);
+                if (o[2] < least_vertices(o[0])) break;
                 [render drawPrimitives:(MTLPrimitiveType)o[0] vertexStart:o[1] vertexCount:o[2] instanceCount:o[3] baseInstance:o[4]];
                 break;
             case K_DRAW_INDEXED:
@@ -8449,6 +8533,7 @@ static NTSTATUS submit(void *p)
                 render_dirty = 1;
                 FP_COUNT(fp_rp);
                 FP_ADD(fp_rp, o[5]);
+                if (o[1] < least_vertices(o[0])) break;
                 [render drawIndexedPrimitives:(MTLPrimitiveType)o[0] indexCount:o[1]
                                     indexType:o[2] ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
                                   indexBuffer:OBJ(o[3]) indexBufferOffset:o[4]
@@ -8735,6 +8820,10 @@ static NTSTATUS submit(void *p)
                 // Exactly one SIMD group reduces all cells. Only lane zero updates history.
                 if (o[0] == 1 && ambient_simd_mean) {
                     threads.width = ap.threadExecutionWidth;
+                } else if (o[0] == 3 && ambient_bh_enabled && o[4] == 20 && o[5] == 45 && o[6] == 1 && ap.maxTotalThreadsPerThreadgroup >= 64) {
+                    // 8x8 threadgroups (two 8x4 spatial SIMD groups) maximize simd_any() coherence for Barnes-Hut.
+                    groups = MTLSizeMake(20, 12, 1);
+                    threads = MTLSizeMake(8, 8, 1);
                 } else if (use_depth && cached_raise_threads.width) {
                     threads = cached_raise_threads;
                     groups.width = (groups.width * 8 + threads.width - 1) / threads.width;
@@ -9725,10 +9814,16 @@ static NTSTATUS structure(void *p)
         if (a->op == 0) {
             struct rt_desc *d = (struct rt_desc *)(uintptr_t)a->descs;
             for (u64 i = 0; i < a->count; i++) {
-                MTLAccelerationStructureDescriptor *desc = d[i].top
-                    ? (MTLAccelerationStructureDescriptor *)rt_top(0, 0, 0, 0, d[i].count, d[i].usage)
-                    : (MTLAccelerationStructureDescriptor *)rt_bottom((const u64 *)(uintptr_t)d[i].geometries, d[i].count, d[i].usage | 0x200, 0);
-                MTLAccelerationStructureSizes sizes = [device accelerationStructureSizesWithDescriptor:desc];
+                MTLAccelerationStructureSizes sizes;
+#if WINMAC_HAVE_MTL4
+                if (!mtl4_rt_sizes_try(d[i].top, d[i].count, (const u64 *)(uintptr_t)d[i].geometries, d[i].usage, &sizes))
+#endif
+                {
+                    MTLAccelerationStructureDescriptor *desc = d[i].top
+                        ? (MTLAccelerationStructureDescriptor *)rt_top(0, 0, 0, 0, d[i].count, d[i].usage)
+                        : (MTLAccelerationStructureDescriptor *)rt_bottom((const u64 *)(uintptr_t)d[i].geometries, d[i].count, d[i].usage | 0x200, 0);
+                    sizes = [device accelerationStructureSizesWithDescriptor:desc];
+                }
                 d[i].size = sizes.accelerationStructureSize;
                 d[i].scratch = sizes.buildScratchBufferSize;
                 d[i].refit_scratch = sizes.refitScratchBufferSize;

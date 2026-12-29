@@ -7,10 +7,18 @@
 // the count run empty too. The clamped records go to the command buffer's
 // scratch, 20 bytes each (a budget word first); indirect draws are clamped
 // before their render pass, so that nothing comes between its draws.
+#pragma once
+// The fewest vertices that make one of the primitive (MTLPrimitiveType); 0: whatever comes is drawn.
+static uint32_t least_vertices(uint64_t primitive)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("WINMAC_METAL_WHOLE_PRIMITIVES"); on = !(e && e[0] == '0'); }
+    return !on ? 0 : primitive == 0 ? 1 : primitive <= 2 ? 2 : 3;
+}
 static const char *CLAMP_SOURCE =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
-    "static uint clamped(device const uint *a, device uint *d, uint kind, uint widest, uint vertices) {\n"
+    "static uint clamped(device const uint *a, device uint *d, uint kind, uint widest, uint vertices, uint least) {\n"
     "    if (kind <= 1 || kind >= 4) {\n"
     "        uint indexed = (kind == 1 || kind == 5) ? 1u : 0u;\n"
     "        uint count = min(a[0], 1u << 24);\n"
@@ -19,6 +27,9 @@ static const char *CLAMP_SOURCE =
     "        bool rects = kind == 0u && vertices == 1u;\n"
     "        if (rects) count = count / 3u * 6u;\n"
     "        uint instances = min(a[1], (1u << 26) / max(count, 1u));\n"
+    // (One or two vertices make no triangle, but a GPU goes through their instances all the same: an M4 hung on 2 vertices
+    // with 6 million of them, macbox-gdk issue 201. From HybridMac bad93e5: WINMAC_METAL_WHOLE_PRIMITIVES.)
+    "        if (least && (count < least || !instances)) { count = 0; instances = 0; }\n"
     "        d[0] = count; d[1] = instances; d[2] = rects ? a[2] / 3u * 6u : a[2]; d[3] = a[3]; d[4] = indexed ? a[4] : 0;\n"
     "        if (kind >= 4) {\n"
     "            uint gx = (count && instances && vertices) ? (count + vertices - 1u) / vertices : 0u;\n"
@@ -43,7 +54,7 @@ static const char *CLAMP_SOURCE =
     "struct ClampJob {\n"
     "    ulong in_gpu;\n"
     "    ulong count_gpu;\n"
-    "    uint out_off, kind, stride, records, counted, widest, vertices, _pad;\n"
+    "    uint out_off, kind, stride, records, counted, widest, vertices, least;\n"
     "};\n"
     "kernel void clamp_batch(device const ClampJob *jobs [[buffer(0)]], device atomic_uint *budget [[buffer(1)]],\n"
     "                        device uchar *dest_base [[buffer(2)]], uint tg [[threadgroup_position_in_grid]],\n"
@@ -63,13 +74,13 @@ static const char *CLAMP_SOURCE =
     "            for (uint j = 0; j < words; j++) dest[j] = 0;\n"
     "            return;\n"
     "        }\n"
-    "        uint cost = clamped((device const uint *)args, dest, r.kind, r.widest, r.vertices);\n"
+    "        uint cost = clamped((device const uint *)args, dest, r.kind, r.widest, r.vertices, r.least);\n"
     "        if (cost) {\n"
     "            uint used = atomic_load_explicit(budget, memory_order_relaxed);\n"
     "            if (cost <= (1u << 27) - min(used, 1u << 27)) {\n"
     "                atomic_fetch_add_explicit(budget, cost, memory_order_relaxed);\n"
     "            } else {\n"
-    "                dest[0] = 0;\n"
+    "                dest[0] = 0; if (r.least) dest[1] = 0;\n"
     "                if (r.kind >= 4) { dest[5] = 0; dest[6] = 0; dest[7] = 0; }\n"
     "            }\n"
     "        }\n"
@@ -80,7 +91,7 @@ static const char *CLAMP_SOURCE =
     "        uint record = tile * 64 + lane;\n"
     "        device uint *d = dest + record * words;\n"
     "        uint cost = 0;\n"
-    "        if (record < walked) cost = clamped((device const uint *)(args + record * r.stride), d, r.kind, r.widest, r.vertices);\n"
+    "        if (record < walked) cost = clamped((device const uint *)(args + record * r.stride), d, r.kind, r.widest, r.vertices, r.least);\n"
     "        else if (record < r.records) {\n"
     "            for (uint j = 0; j < words; j++) d[j] = 0;\n"
     "        }\n"
@@ -97,7 +108,7 @@ static const char *CLAMP_SOURCE =
     "        }\n"
     "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
     "        if (costs[lane] == 0xffffffffu) {\n"
-    "            d[0] = 0;\n"
+    "            d[0] = 0; if (r.least) d[1] = 0;\n"
     "            if (r.kind >= 4) { d[5] = 0; d[6] = 0; d[7] = 0; }\n"
     "        }\n"
     "    }\n"

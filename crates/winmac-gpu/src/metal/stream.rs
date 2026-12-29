@@ -244,6 +244,9 @@ pub(crate) type Handle = u64;
 pub(crate) enum Fix {
     /// `words[handle]` a buffer, `words[offset]` the byte offset in it.
     Place { handle: usize, offset: usize },
+    /// [`Fix::Place`] for an indirect command's counts: the zeros where no wrap holds that memory any more
+    /// ([`super::indirect_gone::counts_place`]).
+    Counts { handle: usize, offset: usize },
     /// `words[word]` a GPU address.
     Gpu { word: usize },
     /// The 8 bytes at byte `byte` of argument unit `unit`: a GPU address.
@@ -289,6 +292,9 @@ pub(crate) struct Stream {
     /// other data: the GPU wrote into it and the title crashed, and
     /// released ones faulted the GPU).
     fixups: Vec<Fixup>,
+    /// `WINMAC_WIRE_OVERLAY`: the wire draws' viewports (their first word, how many, and the output pixels they were
+    /// moved by), whose place is settled at submission ([`Stream::move_wires`]).
+    wires: Vec<(usize, usize, [f32; 2])>,
     /// The first operand word of the last command recorded.
     last_op: usize,
     /// The argument unit the last command kept.
@@ -795,6 +801,29 @@ impl Stream {
         self.push(Kind::Viewports, &o);
     }
 
+    /// [`Stream::viewports`] of a wire draw, which are moved by `-moved` already.
+    pub(crate) fn wire_viewports(&mut self, viewports: &[[f32; 6]], moved: [f32; 2]) {
+        self.viewports(viewports);
+        self.wires.push((self.last_op + 1, viewports.len(), moved));
+    }
+
+    /// Whether a wire draw was moved by other than `moved`.
+    pub(crate) fn wires_elsewhere(&self, moved: [f32; 2]) -> bool {
+        self.wires.iter().any(|w| w.2 != moved)
+    }
+
+    /// Moves the wire draws in `words` (this stream's, or its copy with the addresses of now) by `-moved` instead of
+    /// by what they were recorded with.
+    pub(crate) fn move_wires(&self, words: &mut [u64], moved: [f32; 2]) {
+        for &(at, n, was) in &self.wires {
+            for v in 0..n {
+                let word = &mut words[at + 3 * v];
+                let (x, y) = (f32::from_bits(*word as u32), f32::from_bits((*word >> 32) as u32));
+                *word = pair(x + was[0] - moved[0], y + was[1] - moved[1]);
+            }
+        }
+    }
+
     /// Scissor rectangles: x, y, width, height each.
     pub(crate) fn scissors(&mut self, rects: &[[u32; 4]]) {
         let mut o = vec![rects.len() as u64];
@@ -910,6 +939,7 @@ impl Stream {
         self.fixups.extend(other.fixups.iter().map(|f| Fixup {
             fix: match f.fix {
                 Fix::Place { handle, offset } => Fix::Place { handle: handle + w, offset: offset + w },
+                Fix::Counts { handle, offset } => Fix::Counts { handle: handle + w, offset: offset + w },
                 Fix::Gpu { word } => Fix::Gpu { word: word + w },
                 Fix::Bytes { unit, byte } => Fix::Bytes { unit: unit + u, byte },
                 Fix::PairIndex { unit, byte, first, uav } => Fix::PairIndex { unit: unit + u, byte, first, uav },
@@ -917,6 +947,7 @@ impl Stream {
             },
             ..*f
         }));
+        self.wires.extend(other.wires.iter().map(|&(at, n, moved)| (at + w, n, moved)));
         self.commands += other.commands;
         self.last_op = other.last_op + w;
         self.last_kept = other.last_kept + u;
@@ -1179,6 +1210,12 @@ impl Stream {
         self.fixups.push(Fixup { va, len, fix });
     }
 
+    /// [`Stream::fix_place`] for the counts of an indirect command (`WINMAC_METAL_INDIRECT_ZEROS`).
+    pub(crate) fn fix_counts(&mut self, handle: usize, offset: usize, va: u64, len: u64) {
+        let fix = Fix::Counts { handle: self.last_op + handle, offset: self.last_op + offset };
+        self.fixups.push(Fixup { va, len, fix });
+    }
+
     /// The last command's operand `operand` holds title address `va`'s GPU
     /// address.
     pub(crate) fn fix_gpu(&mut self, operand: usize, va: u64, len: u64) {
@@ -1235,12 +1272,16 @@ impl Stream {
                 } else {
                     resolve(f.va, f.len, false)
                 };
+            let (handle, offset) = match f.fix {
+                Fix::Counts { .. } => super::indirect_gone::counts_place(handle, offset, f.va, f.len),
+                _ => (handle, offset),
+            };
             let (cur_words, cur_bytes): (&[u64], &[u128]) = match out.as_ref() {
                 Some((w, b)) => (w, b),
                 None => (&self.words, &self.bytes),
             };
             let differs = match f.fix {
-                Fix::Place { handle: h, offset: o } => cur_words[h] != handle || cur_words[o] != offset,
+                Fix::Place { handle: h, offset: o } | Fix::Counts { handle: h, offset: o } => cur_words[h] != handle || cur_words[o] != offset,
                 Fix::Gpu { word } => cur_words[word] != gpu,
                 Fix::Bytes { unit, byte } => read_u64(cur_bytes, unit, byte) != gpu,
                 Fix::PairIndex { unit, byte, first, uav } => {
@@ -1253,7 +1294,7 @@ impl Stream {
             }
             let (words, bytes) = out.get_or_insert_with(|| (self.words.clone(), self.bytes.clone()));
             match f.fix {
-                Fix::Place { handle: h, offset: o } => (words[h], words[o]) = (handle, offset),
+                Fix::Place { handle: h, offset: o } | Fix::Counts { handle: h, offset: o } => (words[h], words[o]) = (handle, offset),
                 Fix::Gpu { word } => words[word] = gpu,
                 // SAFETY: as in `read_u64`.
                 Fix::Bytes { unit, byte } => unsafe {
@@ -1437,6 +1478,33 @@ mod tests {
         assert_eq!(w[49], 32 | 10 << 16);
         assert_eq!(&w[50..59], &[1, 7, 48, 60, 256, 100, 8, 0, 77]);
         assert_eq!(s.fixups[1].fix, Fix::Place { handle: 51, offset: 52 }, "the pass's source");
+    }
+
+    #[test]
+    fn wire_draws_are_moved_again_at_submission_and_no_others() {
+        let port = |x: f32, y: f32| [x, y, 2304.0, 1440.0, 0.0, 1.0];
+        let build = |moved: [f32; 2]| {
+            let mut draw = Stream::default();
+            draw.copy((10, 20), (30, 40), 16);
+            let mut s = Stream::default();
+            s.viewports(&[port(5.0, 6.0)]);
+            for at in [-0.25f32, 0.25] {
+                s.wire_viewports(&[port(at - moved[0], at - moved[1]), port(1.0 - moved[0], 2.0 - moved[1])], moved);
+                s.append(&draw);
+            }
+            // Joined to what a list recorded before.
+            let mut whole = Stream::default();
+            whole.barrier();
+            whole.append(&s);
+            whole
+        };
+        let (was, now) = ([0.5, -0.25], [-0.125, 0.75]);
+        let s = build(was);
+        assert!(!s.wires_elsewhere(was) && s.wires_elsewhere(now));
+        let mut words = s.words().to_vec();
+        s.move_wires(&mut words, now);
+        assert_eq!(words, build(now).words());
+        assert_ne!(words, s.words());
     }
 
     #[test]

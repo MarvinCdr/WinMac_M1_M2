@@ -79,6 +79,8 @@ fi
 # stand-ins for rays that never hit are off: WINMAC_AMBIENT (an even fill light) and WINMAC_ALPHA_LIGHT (clears the
 # fog and glass light volume). WINMAC_AMBIENT=estimate WINMAC_ALPHA_LIGHT=0 put the launcher's back.
 d WINMAC_RAY_SKIP 0
+# WINMAC_REFLECT_MOST=<thousands of rays> (opt-in, any ray mode): pixels that just came on screen go round the cap unless they follow the budget too.
+if [ -n "${WINMAC_REFLECT_MOST:-}" ]; then d WINMAC_REFLECT_NEW 1; fi
 # WINMAC_RAYS_QUALITY=<5-100> (opt-in, for M1 and M2 with WINMAC_MTL4_RT_M3): how much of the scene rays get, as one number.
 # Unset, rays run in full. At 100, meant to look as good as that, objects under half a metre are left out of what rays meet and
 # what bends is brought up to date every second time. The size grows as the number falls (1.5 m at 70, so people stay in down to

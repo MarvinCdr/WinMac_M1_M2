@@ -11,47 +11,43 @@
 
 > ## WinMac M1/M2 (this fork)
 >
-> **Updated to the latest version: [WinMac v0.1.20](https://github.com/sahib453/WinMac/releases/tag/v0.1.20) (27 Dec 2026), with our M1/M2 changes on top. Last change here: 28 Dec 2026.**
+> **Updated to the latest version: [WinMac v0.1.21](https://github.com/sahib453/WinMac/releases/tag/v0.1.21), with our M1/M2 changes on top. Last change here: 28 Dec 2026.**
 >
 > For Macs with an M1 or M2 of any kind (base, Pro, Max, Ultra; 16 GB and up). Tuned and measured on one machine, an **M2 Pro with 32 GB**; what we say about other models is an estimate unless a line says otherwise. These chips have no ray-tracing or mesh hardware, and most of our changes are about that. Our speed-ups, ray-tracing fixes and picture options are switches, **off until you turn them on**. A few fixes are always active, among them the texture memory handling of v0.1.14, kept because the newer one gave GPU faults on our M2 Pro.
 >
-> Earlier versions stay in the branches `m2pro-v0.1.19` and `m2pro-v0.1.18`.
+> Earlier versions stay in the branches `m2pro-v0.1.20`, `m2pro-v0.1.19` and `m2pro-v0.1.18`.
 >
-> **On this page:** [Install](#install-this-fork) · [Update](#update-this-fork) · [What is new](#what-v0120-brings-to-m1-and-m2) · [Recommended config](#recommended-config-about-20-30-real-fps) · [Ray tracing on M1/M2](#the-ray-tracing-problem-on-m1m2-and-the-fix-we-are-working-on)
+> **On this page:** [Install](#install-this-fork) · [Update](#update-this-fork) · [What is new](#new-on-28-dec-2026) · [Mods](#mods) · [Recommended config](#recommended-config-about-20-30-real-fps) · [Ray tracing on M1/M2](#the-ray-tracing-problem-on-m1m2-and-the-fix-we-are-working-on)
 >
 > ### Install this fork
 >
 > You need: macOS 15 or newer (**27 or newer for the native ARM64 engine**, the faster one for us), 16 GB of memory, about 15 GB free for the first build plus 20 GB for the ARM64 engine, a free Apple account, and **your own copy of the game** in a folder outside this one. No game files are here, and none are downloaded.
 >
-> 1. **Tools.** In Terminal:
+> **The short way** (new on 28 Dec 2026):
+>
+> 1. Get this fork: [download the ZIP](https://github.com/MarvinCdr/WinMac_M1_M2/archive/refs/heads/main.zip) and unpack it where it can stay, or `git clone https://github.com/MarvinCdr/WinMac_M1_M2.git`.
+> 2. In Terminal, in that folder:
 >    ```bash
->    softwareupdate --install-rosetta
->    xcode-select --install
+>    tools/macos/fork.sh auto
 >    ```
->    Then install [Homebrew](https://brew.sh).
-> 2. **Apple's Game Porting Toolkit 4.0 beta 4** or newer: download the `.dmg` from [developer.apple.com](https://developer.apple.com/games/game-porting-toolkit/) and leave it unopened in `~/Downloads`.
-> 3. **Get this fork with git** (not the ZIP: the app's updater would replace it with upstream's version):
->    ```bash
->    git clone https://github.com/MarvinCdr/WinMac_M1_M2.git
->    cd WinMac_M1_M2
->    ```
-> 4. **Build the base** (about an hour, once; run it again if it stops, finished steps are skipped):
->    ```bash
->    ./setup.sh
->    ```
->    Do **not** use *Install the engine* in the app's Setup page: that is upstream's ready-built engine, without the changes of this fork. If you use that page, pick **Build it from source instead**. Since this version the button refuses and says why.
-> 5. **Native ARM64 engine (CrossArch), macOS 27 or newer.** Needs Apple's [Metal Shader Converter](https://developer.apple.com/metal/shader-converter/) installed first; the script tells you if anything else is missing:
->    ```bash
->    tools/macos/setup-arm64.sh
->    ```
->    On macOS 15 or 26 skip this step and play on Rosetta 2.
-> 6. **FSR 4** (optional, macOS 26 or newer, the upscaler we recommend). Needs the full Xcode app:
->    ```bash
->    xcodebuild -downloadComponent MetalToolchain
->    sh tools/macos/fsr4/install.sh
->    ```
-> 7. **Build the app:** double-click **Build Launcher.command** (or `bash "Build Launcher.command"`), then open **WinMac.app** in the same folder.
-> 8. In **Setup**, choose your game's folder. In **Settings**, set the [recommended config](#recommended-config-about-20-30-real-fps) below. Press **Play**.
+>    It looks at what your Mac lacks, installs what it can (Rosetta 2, which accepts Apple's license for it; Apple's command line tools; Homebrew, which asks for your password), opens Apple's pages for the downloads only you can make, waits for them, then builds WinMac, the native ARM64 engine (macOS 27) and FSR 4 (macOS 26, needs Xcode). About an hour the first time. If it stops, run it again: it goes on from there.
+> 3. Double-click **Build Launcher.command** if there is no **WinMac.app** in the folder yet, and open the app. The page **M1-M2** has the same thing as a button, *Set up this Mac*, and the improvements to turn on.
+> 4. In **Setup**, choose your game's folder. In **Settings**, set the [recommended config](#recommended-config-about-20-30-real-fps) below. Press **Play**.
+>
+> The one-step setup passed our tests with stand-ins for a new Mac, but **nobody has run it on a really new Mac yet**. If it fails, the steps by hand are here:
+>
+> <details><summary>Step by step</summary>
+>
+> 1. **Tools:** `softwareupdate --install-rosetta`, `xcode-select --install`, then [Homebrew](https://brew.sh).
+> 2. **Apple's Game Porting Toolkit 4.0 beta 4** or newer: the `.dmg` from [developer.apple.com](https://developer.apple.com/games/game-porting-toolkit/), unopened in `~/Downloads`.
+> 3. **The base** (about an hour, once; finished steps are skipped): `./setup.sh`
+> 4. **Native ARM64 engine (CrossArch), macOS 27 or newer:** install Apple's [Metal Shader Converter](https://developer.apple.com/metal/shader-converter/), then `tools/macos/setup-arm64.sh`. On macOS 15 or 26 skip this and play on Rosetta 2.
+> 5. **FSR 4** (optional, macOS 26 or newer, needs the full Xcode app): `xcodebuild -downloadComponent MetalToolchain`, then `sh tools/macos/fsr4/install.sh`
+> 6. **The app:** `bash "Build Launcher.command"`
+>
+> </details>
+>
+> Do **not** use *Install the engine* in the app's Setup page: that is upstream's ready-built engine, without the changes of this fork. The button refuses and says why.
 >
 > **The first start is slow, and that is normal.** The game's shaders are translated once (some minutes), then the GPU programs are compiled while you play: the picture can be black, white or jerky until the overlay's *Pipelines N left* is gone. Judge the speed after that. It is quick from the second start on.
 >
@@ -59,27 +55,55 @@
 >
 > ### Update this fork
 >
-> Your settings, saves and game stay as they are. Close the game and WinMac.app, then in the folder of the fork:
+> Your settings, saves and game stay as they are.
+>
+> **From now on:** *Update M1-M2* in the app's sidebar. It gets this fork's newest version and builds only what changed.
+>
+> **This time, if your copy is older than 28 Dec 2026**, the button is not there yet. Close the game and WinMac.app. With a `git clone`, in the folder of the fork:
 >
 > ```bash
 > git checkout main
 > git pull
-> ./setup.sh
-> tools/macos/setup-arm64.sh          # only if you use the native ARM64 engine
-> sh tools/macos/fsr4/install.sh      # only if you use FSR 4
-> bash "Build Launcher.command"
+> tools/macos/fork.sh auto
 > ```
 >
-> - v0.1.20 and the controls fix of 27 Dec changed Wine's patches, so the scripts build part of Wine again (it takes a while; you do not have to do anything).
-> - The first start after an update translates every shader again, once.
-> - **Ever pressed *Install the engine*?** Then the original engine is what starts, and nothing of this fork's engine runs. The two setup scripts above now set it aside by themselves (`target/ready-built-…`, nothing is deleted).
-> - When WinMac.app offers **Update & Restart**, choose **Later**: that is upstream's update. This fork is updated with `git pull`, after we have merged the new version.
-> - The update of 28 Dec changes the shader translation: the first start after it takes some minutes more, once.
-> - To go back to the previous version: `git checkout m2pro-v0.1.19` and run the same scripts.
+> With a ZIP, in your folder (the one with `setup.sh`): this gets the script that updates it, and the script gets the rest. Files you changed are kept in `target/before-update-…`.
+>
+> ```bash
+> curl -fsSLo tools/macos/fork.sh https://raw.githubusercontent.com/MarvinCdr/WinMac_M1_M2/main/tools/macos/fork.sh
+> bash tools/macos/fork.sh auto
+> ```
+>
+> - It builds the parts you have again; that takes a while, and you do not have to do anything. The first start after it translates every shader again, once.
+> - **Ever pressed *Install the engine*?** Then the original engine is what starts, and nothing of this fork's engine runs. The update sets it aside by itself (`target/ready-built-…`, nothing is deleted).
+> - **When a new official WinMac comes out**, do not install it over this folder: it would replace the changes for M1 and M2. The app says so too. We merge it here first; then use *Update M1-M2*.
+> - To go back to the previous version: `git checkout m2pro-v0.1.20`, then `./setup.sh`, `tools/macos/setup-arm64.sh` and `bash "Build Launcher.command"`.
+>
+> ### New on 28 Dec 2026
+>
+> - **Faster meshes** (`WINMAC_METAL_MESH_PULL=all`, page *M1-M2*, off by default): M1 and M2 have no mesh hardware, and nearly all of the world is drawn with meshes. Their work now runs as compute first, after [ZverDVD](https://github.com/Animacustoms/ZverDVD) (GPL-3.0), in every pass and with the same positions. In play on an M2 Pro, switched on and off every 20 seconds for 21 minutes: **11.5 ms of GPU less a frame** (95 %: 10.3 to 12.7), **15.8 real fps against 13.5**, no GPU errors. Not measured on M1. Use it with `WINMAC_METAL_NULL_GUARD=1` (the page sets both).
+> - **WinMac v0.1.21** ([its notes](https://github.com/sahib453/WinMac/releases/tag/v0.1.21)). One of its changes measured ray structures in a way that breaks our indoor fix on these chips; here it is left out while the fix is on. Its smoother power lines stay off on M1 and M2: not measured there.
+> - **Page M1-M2, Set up this Mac and Update M1-M2:** see [Install](#install-this-fork) and [Update](#update-this-fork).
+> - **Mods with the native ARM64 engine:** see [Mods](#mods).
+> - **MetalDuck shows 1.5x to 6.5x** in halves (*Settings → Display*). At 1080p on an M2 Pro it takes 3.3 to 6.3 ms of GPU a real frame, 2.3 more with whole text at 6x. It adds pictures, not response: the camera still answers at the real frame rate, so 2x or 2.5x feels better than 6x under about 20 real fps.
+> - **Freeze guard** (`WINMAC_MTL4_PRESENT_WHEN_DONE=1`, page *M1-M2*): for pictures that stop about 4 seconds at a time. One such stop as the world appears is still there at times.
+> - **Reflection ray cap** (*Settings → Rays*, off): trims reflection rays of heavy frames, in Complete too. In a short session we could not show that it gains anything.
+> - **No rays:** the estimated light's costliest step takes 0.43 ms instead of 1.03 on an M2 Pro, with 0.1 % mean difference (WinMac's pull request #858).
+>
+> ### Mods
+>
+> Page **Mods** in the app: add a ZIP, an `.asi`, a `.dll` or a folder, or drop it there, and turn each one on or off. One folder serves both runtimes, `~/Library/Application Support/WinMac/Mods`.
+>
+> | Runtime | State |
+> |---|---|
+> | **Native ARM64 (CrossArch)** | **Experimental.** Kerosene 0.14.2 with ViceHook 0.28.1 runs unmodified: its menu shows (F4) and its functions work. Three sessions of 6 to 8 minutes on one M2 Pro, no crash; two before them froze on a MetalDuck fault above 3x, now mended. No other mod tried yet. |
+> | **Rosetta 2** | The same two ran there on an earlier version of this fork; not tried again on this one. |
+>
+> Before, a mod that hooks into WinMac's storage functions stopped the ARM64 engine at the start (`0xc000001d`): it wrote x86 code over ARM64 code. It now finds an x86-64 entry to hook into. No mods are included here: take them from their authors, and keep a copy of your saves. In our earlier sessions on Rosetta 2, Kerosene's *Body Shape* and *Unlimited Nitrous* came just before crashes: leave them off.
 >
 > ### What v0.1.20 brings to M1 and M2
 >
-> From upstream ([full notes](https://github.com/sahib453/WinMac/releases/tag/v0.1.20)). Played with our changes for two days on an M2 Pro ([numbers](#measured-on-v0120-m2-pro-32-gb)); the *Recommended config* below was measured on v0.1.18.
+> From upstream ([full notes](https://github.com/sahib453/WinMac/releases/tag/v0.1.20)); all of it is in this version too. The *Recommended config* below was measured on v0.1.18.
 >
 > - **On by itself:** power lines without dark dots, better generated frames in SDR, a faster *No rays* lighting pass, GPU fences kept alive until they are used, smaller fixes for saves, controls and the map. On **M1** the newer frame generation is on too (upstream measured 0.95 ms a frame against 1.71 on an M1 Max), and two more shader clean-up passes.
 > - **Worth trying on M1/M2, off by default** (page *All switches*, one at a time): `WINMAC_IDLE_TEXTURE_MEMORY=60` gives unused texture memory back (for 16 GB), `WINMAC_SHADER_CLEAN_PASSES=223` on M2 (the passes M1 now has), `WINMAC_LDS_WAITS=1` and `WINMAC_LANE_BRANCHES=1` (less GPU waiting), `WINMAC_METAL_DISCARD_LOADS=1` (less loading around drawing), and `WINMAC_MIP_GUARDS=1`, `WINMAC_WAIT_EVENTS=1`, `WINMAC_TEXTURE_ROOM=1` (against crashes).
@@ -94,7 +118,7 @@
 > - **Ray structures built side by side** (`WINMAC_MTL4_RT_M3_SPLIT=1`, part of *Complete rays*): in busy moments on an M2 Pro, 5.4 ms a frame where 8.6 was expected.
 > - **Quick shots count** (28 Dec 2026): a trigger pulled and let go between two frames is no longer missed. In our test at 14 frames a second 13 of 13 pulls arrived, before 3 of 13.
 > - **31 of WinMac's open pull requests** that suit M1 and M2, nearly all as switches that are off: #430 #451 #482 #554 #561 #621 #646 #648 (part) #653 #654 #695 #698 #723 #761 #762 #763 #764 #767 #786 #787 #788 #790 #793 #794 #813 #815 #816 #828 #830 #834 #842. Thanks to their authors.
-> - **MetalDuck can make two or three frames** between two real ones, and keep text and the map whole (after [Silvex](https://github.com/zidhuship/silvex), GPL-3.0). Under about 20 real fps generated frames still break up in motion and add delay: leave frame generation off there.
+> - **MetalDuck can make more than one frame** between two real ones, and keep text and the map whole (after [Silvex](https://github.com/zidhuship/silvex), GPL-3.0). Under about 20 real fps generated frames still break up in motion and add delay: leave frame generation off there.
 > - **Render scale** never goes under a third of the output: past that MetalFX and FSR 4 do not run, and edges shook.
 > - **Merged world** (`WINMAC_METAL_RT_WORLD=1`, experimental): traces the largest standing objects as one structure. **Leave it off:** it was faster in our offline tests, but in play on an M2 Pro we measured no gain.
 > - **Advanced graphics** now reach the game's settings in memory; before, some of them had no effect.
@@ -229,6 +253,15 @@
 > | Enhanced at 5 | 1664 × 936, 44 % | 13.4 | 76 ms |
 > | Enhanced at 5 | 1920 × 1080, 44 % | 14.0 (90 seconds) | 74 ms |
 >
+> **On v0.1.21 with *Faster meshes*** (28 Dec 2026, Enhanced at 100):
+>
+> | Output, render | Frame generation | Real fps, average | GPU a frame | Session |
+> |---|---|---|---|---|
+> | 1920 × 1080, 44 % | off | 15.8 (13.5 without *Faster meshes*) | 63 ms (74) | 21 minutes, on and off by turns |
+> | 1664 × 936, 44 % | off | 19.6 | 51 ms | 8 minutes, one place, turning the camera; every other 15 seconds part of the rays was left out for a test |
+>
+> In that last session the frame went from 36 to 75 ms with where the camera looked. Leaving out every ray saved only 5 and 10 ms of it (two tries): most of the cost of turning is the amount of world that has to be drawn.
+>
 > **By hand.** The card sets the first two of these; the others go on the page *All switches*:
 >
 > ```
@@ -241,7 +274,7 @@
 >
 > (`WINMAC_FSR4_MTL4_INLINE=0` only with FSR 4: in line on the Metal 4 queue the GPU faulted as the world appeared. If FSR 4 then freezes for ~4 s again and again, seen upstream on a 16 GB Mac (#452), use MetalFX and drop that line.) The check: walk into a shop by day; no sky-coloured blotches. To go back to the fast config, remove these lines.
 >
-> **Do not combine with the fix on M1/M2** (fatal GPU faults or a wrong picture on our M2 Pro): `WINMAC_METAL_RT_TOP_REFIT`, `WINMAC_METAL_RT_SKIP_STATIC_TLAS`, `WINMAC_METAL_RT_FAST_TRACE=1` (yellow-green interiors), `WINMAC_METAL_RT_COALESCE_CALLS`, `WINMAC_METAL_MESH_PULL`, `WINMAC_METAL_COPIES_IN_COMPUTE`, `WINMAC_METAL_NOFENCE`.
+> **Do not combine with the fix on M1/M2** (fatal GPU faults or a wrong picture on our M2 Pro): `WINMAC_METAL_RT_TOP_REFIT`, `WINMAC_METAL_RT_SKIP_STATIC_TLAS`, `WINMAC_METAL_RT_FAST_TRACE=1` (yellow-green interiors), `WINMAC_METAL_RT_COALESCE_CALLS`, `WINMAC_METAL_COPIES_IN_COMPUTE`, `WINMAC_METAL_NOFENCE`.
 >
 > **Other starting points** (Settings in WinMac.app)
 >
@@ -483,6 +516,9 @@ Each entry says which Macs it applies to, by chip and Apple GPU family: M1 is fa
 If the log says `Swizzle(27)` cannot be tiled for `256x256 f41 (R32_FLOAT)`, try `WINMAC_WATER_XOR=1` in front of the launcher. It copies another 256 KiB per matching texture back from the GPU for the CPU to read. The frame-rate cost is not measured. Leave it unset for the old behaviour.
 
 This tests water physics, not speckles or black squares. It applies to both Metal and D3D12. If you override `WINMAC_TEXTURE_BACK`, keep `256x256f41` in the list.
+### Uneven motion with MetalFX frame generation at low frame rates
+
+**Applies to Apple family 7, measured on M1 Max only.** On the built-in 120 Hz screen at about 16 rendered FPS, try `WINMAC_METALFX_FG_SPACING=1` (#197). In a stationary scene the generated image appeared closer to halfway between the rendered images. Rendered FPS stayed near 16. The longer hold can increase input latency and make interpolation artifacts easier to see. Set it back to `0` if that happens. See [frame pacing diagnostics](docs/tuning.md#metal-frame-pacing-diagnostics) to check both display gaps.
 
 ### Stretched startup videos on 16:10 and ultrawide screens
 
@@ -492,7 +528,7 @@ Set `WINMAC_VIDEO_ASPECT=1` to centre the startup videos in their original 16:9 
 
 ### HUD flicker with HDR10 and frame generation
 
-**Applies to: Apple family 10 (M5), measured on M5 Pro only.** On the Metal 4 presenter the last HDR10 draw can already contain the HUD. When it moves with the background in generated frames, the HUD flickers. Fixed by default since 26 Dec 2026 (`WINMAC_METALFX_FG_SCENE`, on with HDR). It separates the scene before the HUD blend and checks fast road edges, shadows and windshield reflections against both rendered pictures. It needs extra GPU work and a coverage texture. `WINMAC_METALFX_FG_SCENE=0` goes back. See [tuning](docs/tuning.md#hdr10-with-a-separate-hud).
+**Applies to: Apple families 9 and 10 (M3, M4, M5), measured on M5 Pro and M3 Max only.** On the Metal 4 presenter the last HDR10 draw can already contain the HUD. When it moves with the background in generated frames, the HUD flickers. Fixed by default since 26 Dec 2026 (`WINMAC_METALFX_FG_SCENE`, on with HDR). It separates the scene before the HUD blend and checks fast road edges, shadows and windshield reflections against both rendered pictures. It needs extra GPU work and a coverage texture. `WINMAC_METALFX_FG_SCENE=0` goes back. See [tuning](docs/tuning.md#hdr10-with-a-separate-hud).
 
 ### Shadows that jump, square edges and HUD movement with frame generation
 
@@ -519,9 +555,9 @@ A soft white light came down from under the top bar, mostly on the right, and co
 
 ### Black squares at lamps by night, and small lamps that give no light
 
-**Applies to:** every Apple family, as none has conservative rasterization. Played on Apple family 10 (M5 Pro) only.
+**Applies to:** every Apple family, as none has conservative rasterization. Played on an M5 Pro (family 10) and an M3 Max (family 9) only.
 
-Lamps lose their light in whole squares of the picture, which come and go as you move past, mostly at the foot of buildings; small and distant lamps may stay dark. Set `WINMAC_CONSERVATIVE_GRID=1` (**WinMac.app:** under **All switches**, type the name as a custom switch; **command line:** in front of the launcher). It is off by default and cost about 1 fps on one drive by day (35.1 to 34.0, one start each).
+Lamps lose their light in whole squares of the picture, which come and go as you move past, mostly at the foot of buildings; small and distant lamps may stay dark. Set `WINMAC_CONSERVATIVE_GRID=1` (**WinMac.app:** under **All switches**, type the name as a custom switch; **command line:** in front of the launcher). It is on by default on Apple family 9 (M3, M4) and off on the others, and cost about 1 fps on one drive by day on the M5 Pro (35.1 to 34.0, one start each).
 
 ### Teeth on steep edges in the sun, and dots in soft shadows
 
@@ -544,7 +580,7 @@ If you see new GPU errors, crashes at start, flickering or wrong colours, add th
 - Dark lines or black blocks around overhead wires, or wires drawn in front of things that should hide them (from 21 Dec 2026 power lines are drawn again at full resolution after the upscale, so they are no longer thin and broken; played on Apple family 10, M5 Pro, only): `WINMAC_WIRE_OVERLAY=0`.
 - HDR10 (opt-in from 22 Dec 2026: **WinMac.app → Settings → HDR (HDR10)**, the **HDR** page of the F10 menu, or `WINMAC_HDR=1`; played on Apple family 10, M5 Pro, only): on a screen with HDR headroom the game renders HDR10. Too dark or bright: change **HDR brightness** and **HDR dark areas** on the F10 menu's HDR page while you play ([how](docs/tuning.md#hdr-in-winmacapp-and-in-the-game)). If the picture stops at the start screen (seen once in two launches), turn it off.
 - **macOS 26 only:** the game ends at the start with `0xc0000094` in the log (#484, #516). The Metal 4 pipeline compiler is off by default there now; on v0.1.12 to v0.1.15 set `WINMAC_METAL_MTL4_COMPILER=0`. If it still ends, also try `WINMAC_METALFX_FG=0`. Reported on Apple family 9 (M3 Max, M4) and confirmed by one M4 user; not reproduced on macOS 27.
-- **M3 or M4 (Apple family 9) on v0.1.16:** GPU errors with `iogpu=3` in the log, freezes of the game or the whole Mac (#663). Set `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_NATIVE_ATOMICS=0 WINMAC_METAL_BUF_HEAP_MB=256`, the values of v0.1.15; later versions set them on this family. One M4 Max had no GPU error with them in 3 minutes; the cause is not known. Far scenery can blink without the first: `WINMAC_WAIT_FOR_CULL=1`.
+- **M3 or M4 (Apple family 9) on v0.1.16:** GPU errors with `iogpu=3` in the log, freezes of the game or the whole Mac (#663). Set `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_NATIVE_ATOMICS=0 WINMAC_METAL_BUF_HEAP_MB=256`, the values of v0.1.15; later versions set them on this family. One M4 Max had no GPU error with them in 3 minutes; the cause is not known. Far scenery can blink without the first: try `WINMAC_MTL4_ALIAS_VISIBILITY=encoder` (keeps intra-encoder compute alias barriers only; measured on an 18 GB M3 Pro only, 0 GPU errors across 6,744 day-and-night frames and no scenery blinking; not yet tested on M4) or `WINMAC_WAIT_FOR_CULL=1`.
 - **After updating to v0.1.16**, "Prepare all pipelines" fails with `the library has ABI 38 and the caller 41`, or the game starts at a few fps with scrambled or missing parts while it makes thousands of pipelines (every Apple family, #664): quit the game, run `rm -f target/metal*/arm64-unix/winmac_metal.dylib` and then `./setup.sh` in the WinMac folder, and prepare all pipelines again. Later versions repair it by themselves.
 - **M6:** freezes of 4 s again and again with FSR 4 (#517): `WINMAC_METAL_PRESENT_FILTER=linear`. Later versions set it on the M6. Seen on one 16 GB M6.
 - Hair missing, or holes in leaves and fences, on M5 or later: `WINMAC_NATIVE_ATOMICS=0` (from 22 Dec 2026 they are drawn with the GPU's own 64-bit atomics, which ends the freezes of about 0.4 s when a crowd loads in; measured on Apple family 10, M5 Pro, only).
@@ -553,6 +589,12 @@ If you see new GPU errors, crashes at start, flickering or wrong colours, add th
 - Hardware rays (`RAYS=1`): rooms lit sky-blue by day, with frosty blotches, which `WINMAC_METAL4_CMD=0` cures at a cost in speed (M2 Pro, 24 Dec 2026). Opt-in tries that keep the Metal 4 queue, one at a time: `WINMAC_MTL4_RT_SYNC=1` (structure builds, copies and size writes in encoders of their own, fenced as on the Metal 3 queue; `2` adds a barrier before each), `WINMAC_MTL4_RT_SIZE_DIRECT=1` (compacted sizes written straight into their slots: on the Metal 4 queue the title never compacted a structure in any log), `WINMAC_METAL_RT_ASK_PERCENT=100` (the title is told full sizes on the CPU; more memory). The `metal rt: only:` log line counts `size slots let go with a size N, still 0 M`.
 - Flicker, missing shadows or reflections: `WINMAC_METAL_BARRIER_FILTER=0 WINMAC_METAL_SCOPED_BARRIERS=0 WINMAC_METAL_SERIAL_COMPUTE=1`.
 - Wrong colours, black spots or NaN-looking pixels: `WINMAC_DXIL_FAST_MATH=0 WINMAC_FAST_LEGACY_MUL=0 WINMAC_FAST_MATH=0`.
+
+### Capturing consecutive freezes (#535)
+
+With `WINMAC_METAL_HITCH_MS` enabled on any Apple family, a second freeze can now produce
+stack dumps even when the first freeze lowered the measured frame rate below 12 fps.
+The observer captures at most two freezes per run, at five and ten seconds each.
 
 ### A MacBook screen with no black bars, and Series X defaults (v0.1.14)
 
@@ -567,7 +609,7 @@ If you see new GPU errors, crashes at start, flickering or wrong colours, add th
 
 **Applies to:** every Apple family. Played on family 10 (M5 Pro) only; not checked on families 7, 8 and 9.
 
-- **Overhead wires.** Power lines were thin and broken (dotted against the sky) with MetalFX and FSR 4 alike: the title draws them with conservative rasterization, which Apple GPUs do not have. They are now drawn again at full output resolution right after the upscale, as solid, smooth lines. `WINMAC_WIRE_OVERLAY=0` turns it off.
+- **Overhead wires.** Power lines were thin and broken (dotted against the sky) with MetalFX and FSR 4 alike: the title draws them with conservative rasterization, which Apple GPUs do not have. They are now drawn again at full output resolution right after the upscale, as solid, smooth lines that no longer flash or break up in motion (played on Apple family 9, M3 Max, and family 10, M5 Pro; if it costs too much GPU time on an older chip, `WINMAC_WIRE_OVERLAY_SMOOTH=0` draws them with fewer strokes). `WINMAC_WIRE_OVERLAY=0` turns it off.
 - **Render targets after cutscenes and new areas** are released once the title gives them up, so memory no longer climbs from scene to scene. `WINMAC_METAL_TARGET_EVICT_ANY=0` turns it off.
 - Fixes to Metal 4 residency, buffer overflows and releases, the texture census in the memory log, and opt-in memory switches (`WINMAC_DEPTH_TWIN_POOL`, `WINMAC_METAL_EVICT_IDLE_WRAPS`, `WINMAC_METAL_ASYNC_REAP`, see [docs/tuning.md](docs/tuning.md)).
 - The bridges' interface changed (ABI 38): updating rebuilds them, as usual.
@@ -641,11 +683,11 @@ For testing at 1920×1080 with balanced scaling, `WINMAC_FRAME_BUDGET=adaptive` 
 
 ### Thrown out of the water at Kelly River (#468)
 
-**Applies to:** reported on Apple family 10 (M5 Pro). Copy-back tested on M4 Max (family 9) only; not verified in the game.
+**Applies to:** every chip. Seen on Apple family 10 (M5 Pro) and family 7 (M1 Max); on both the fix below was checked in the game.
 
-If the log says `Swizzle(27)` cannot be tiled for `256x256 f41 (R32_FLOAT)`, try `WINMAC_WATER_XOR=1` in front of the launcher. It copies another 256 KiB per matching texture back from the GPU for the CPU to read. The frame-rate cost is not measured. Leave it unset for the old behaviour.
+Rivers and pools pushed everything in them one way, because the game read five water textures that never reached its memory. They are copied back now, by default. `WINMAC_WATER_XOR=0` goes back to the old behaviour, to compare the frame rate or if water looks wrong.
 
-This tests water physics, not speckles or black squares. It applies to both Metal and D3D12. If you override `WINMAC_TEXTURE_BACK`, keep `256x256f41` in the list.
+This is about water physics, not speckles or black squares. It applies to both Metal and D3D12. If you override `WINMAC_TEXTURE_BACK`, name the river and pool kinds too (`256x256f41,256x256f61,64x64f50,2048x128f62,4096x64f62,4096x64f57`).
 
 ### Black squares on water, or nearby foliage popping in and out
 

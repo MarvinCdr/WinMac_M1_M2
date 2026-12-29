@@ -122,6 +122,7 @@ static BOOL fg_duck_encode_mtl4(id<MTL4CommandBuffer> cb, id<MTL4ArgumentTable> 
         return NO;
     }
     // Sizes as MetalDuck has them: luma at 1/4 and 1/8, 8x8 blocks of each, the flow at most 640 wide (its 800/640/512 steps).
+    if (n < 1) return YES; // 1.5x: this real frame gets none
     NSUInteger W = dst.width, H = dst.height;
     NSUInteger qw = (W + 3) / 4, qh = (H + 3) / 4, ew = (qw + 1) / 2, eh = (qh + 1) / 2;
     NSUInteger cw = (ew + 7) / 8, chh = (eh + 7) / 8, fw = (qw + 7) / 8, fh = (qh + 7) / 8;

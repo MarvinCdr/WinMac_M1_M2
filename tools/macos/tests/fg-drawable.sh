@@ -29,19 +29,21 @@ int main(int argc, char **argv) {
         assert(argc == 2);
         BOOL enabled = atoi(argv[1]) != 0;
         assert(fg_drawable_fallback() == enabled);
-        for (unsigned mask = 0; mask < 8; mask++) {
+        for (unsigned mask = 0; mask < 16; mask++) {
             TestLayer *layer = [TestLayer new];
             layer.first = mask & 1 ? (id)[NSObject new] : nil;
             layer.second = mask & 2 ? (id)[NSObject new] : nil;
             BOOL want_fg = (mask & 4) != 0;
+            BOOL triple = (mask & 8) != 0; // three pictures a frame: none is taken here (fg-triple.h)
             struct { uint64_t waited_ns; } args = {0}, *a = &args;
             uint64_t asked = 10, before_fg = 0;
             id<MTLTexture> line_real = nil; // fg-line.h takes none
 OBJC
-    sed -n '/id<CAMetalDrawable> drawable_interp = want_fg/,/^        if (!drawable && !line_real) {$/ {
-        /^        if (!drawable && !line_real) {$/!p
+    sed -n '/id<CAMetalDrawable> drawable_interp = want_fg/,/^        if (!drawable && !line_real && set3 < 0) {$/ {
+        /^        if (!drawable && !line_real && set3 < 0) {$/!p
     }' tools/macos/metal-bridge.sh
     cat <<'OBJC'
+            if (triple) { assert(!layer.calls && !drawable && !drawable_interp); continue; }
             BOOL rescue = enabled && want_fg && layer.first && !layer.second;
             assert(layer.calls == (want_fg ? 2 : 1));
             assert(args.waited_ns == 32);

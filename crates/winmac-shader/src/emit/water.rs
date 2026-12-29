@@ -23,6 +23,8 @@
 //! The same mechanism carries one fix that is not the water's: CS_GenerateRayCoords, the
 //! atmospheric fog's classifier ([`FOG_PROGRAMS`], `WINMAC_FOG_FIX`), from another of those
 //! projects (its `by_hash/code.rs`), which credits geektechniquestudios and rinsrevenge.
+//! And one for two of the sun's shadow programs ([`SHADOW_PROGRAMS`], `WINMAC_SHADOW_TILE_WAVES`), from
+//! ZverDVD 0.6.0 (its `shadow_tile.rs`, GPL-3.0-or-later).
 
 use std::cell::Cell;
 
@@ -236,6 +238,25 @@ const CODE: &[Code] = &[
             0x9304_0D0C, // 798 s_mul_i32 s4, s12, s13 (the list stride)
         ],
     },
+    // CS_ShadowUnifiedClearRaster 0c028454b58543f0: a wave none of whose pixels is marked jumps over the tile's
+    // two depth reductions. The group's waves decide it apart, so the two halves a console wave runs as here
+    // cannot exchange theirs behind it, and the upper half's rows were lost. Every wave makes them; the program
+    // stores them behind a check of its own.
+    Code {
+        len: 2560,
+        fnv: 0x20cd_b86e_7e91_0e6b,
+        from: 0x6e8,
+        to: 0x6ec,
+        words: &[S_NOP], // s_cbranch_scc1
+    },
+    // CS_ShadowUnifiedClearRT eab96ed5d1684967: the same.
+    Code {
+        len: 2624,
+        fnv: 0xf895_3901_b9f4_b089,
+        from: 0x71c,
+        to: 0x720,
+        words: &[S_NOP], // s_cbranch_scc1
+    },
 ];
 
 /// CS_TemporalResolve2_Water 9a33a94e28209a2f, by its code's length and FNV-1a.
@@ -269,6 +290,9 @@ const PROGRAMS: [&str; 7] = [
 /// The fog classifier's fix applies to this program (`WINMAC_FOG_FIX`).
 const FOG_PROGRAMS: [&str; 1] = ["022eb4531da1421b"];
 
+/// The shadow tiles' fix applies to these (`WINMAC_SHADOW_TILE_WAVES`).
+const SHADOW_PROGRAMS: [&str; 2] = ["0c028454b58543f0", "eab96ed5d1684967"];
+
 thread_local! {
     /// Whether this thread's translations take the fixes.
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -299,6 +323,12 @@ pub fn water_fixes_for(hash: &str) -> bool {
 /// (its first 16 hex digits); it is taken through [`with_water_fixes`] as the water's are.
 pub fn fog_fix_for(hash: &str) -> bool {
     FOG_PROGRAMS.contains(&hash)
+}
+
+/// Whether the shadow tiles' fix is for the program whose container has the BLAKE3 `hash` (its first 16 hex
+/// digits); taken through [`with_water_fixes`] too.
+pub fn shadow_tile_fix_for(hash: &str) -> bool {
+    SHADOW_PROGRAMS.contains(&hash)
 }
 
 fn code_key(bytes: &[u8]) -> u64 {
@@ -347,7 +377,7 @@ mod tests {
         }
         assert!(FALLBACK_LOADS.iter().all(|&o| o % 4 == 0 && o < WATER_RESOLVE.0));
         assert_eq!(PROGRAMS.len(), 7);
-        assert!(FOG_PROGRAMS.iter().all(|h| !PROGRAMS.contains(h)));
+        assert!(FOG_PROGRAMS.iter().chain(&SHADOW_PROGRAMS).all(|h| !PROGRAMS.contains(h)));
     }
 
     #[test]

@@ -632,6 +632,9 @@ fn metal_prebuilt_tag() -> String {
         "WINMAC_METAL_BOUNDS",
         "WINMAC_METAL_BOUNDS_FOR",
         "WINMAC_METAL_NATIVE_SAMPLES",
+        "WINMAC_METAL_MESH_PULL",
+        "WINMAC_METAL_MESH_PULL_MORE",
+        "WINMAC_METAL_PULL_LEAN",
         "WINMAC_METAL_ARCHIVE_WRITE",
         "WINMAC_SHADER_REPLACE",
         "WINMAC_SHADER_REPLACE_DIR",
@@ -649,7 +652,13 @@ fn metal_prebuilt_tag() -> String {
         "WINMAC_CONSERVATIVE_GRID_LAYERS",
     ] {
         h.update(&[0]);
-        if let Ok(v) = std::env::var(var) {
+        // The programs that keep their bounds checks have a default list: a longer one makes other pipelines.
+        let value = if var == "WINMAC_METAL_BOUNDS_FOR" {
+            crate::title_defaults::switch(var)
+        } else {
+            std::env::var(var).ok()
+        };
+        if let Some(v) = value {
             if matches!(var, "WINMAC_SHADER_REPLACE_DIR" | "WINMAC_METAL_CACHE") {
                 h.update(canonical_path_for_hash(&v).as_bytes());
             } else {

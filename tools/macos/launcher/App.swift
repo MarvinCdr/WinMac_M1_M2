@@ -22,7 +22,7 @@ struct WinMacApp: App {
                 Button(updater.checking ? "Checking for Updates…" : "Check for Updates…") {
                     updater.check(manual: true)
                     NSApp.windows.first { $0.title == "WinMac" }?.makeKeyAndOrderFront(nil)
-                }.disabled(updater.checking || updater.installing)
+                }.disabled(updater.checking || session.running)
             }
         }
     }
@@ -31,6 +31,7 @@ struct WinMacApp: App {
 enum Page: String, CaseIterable, Identifiable {
     case play = "Play", settings = "Settings", controls = "Controls", configs = "Configs", benchmarks = "Benchmarks"
     case setup = "Setup", switches = "All switches", log = "Log", help = "Help"
+    case m1m2 = "M1-M2", mods = "Mods"
     var id: String { rawValue }
     static let main: [Page] = [.play, .settings, .controls, .configs, .benchmarks]
     static let tools: [Page] = [.setup, .switches, .log, .help]
@@ -45,6 +46,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .switches: "switch.2"
         case .log: "text.alignleft"
         case .help: "questionmark.circle"
+        case .m1m2: "cpu"
+        case .mods: "puzzlepiece.extension"
         }
     }
     var subtitle: String {
@@ -86,7 +89,13 @@ struct Launcher: View {
             if firstVisit && s.needsSetup { page = .setup }
             firstVisit = false
         }
-        .disabled(updater.installing)
+        .alert("Update WinMac_M1_M2?", isPresented: Binding(get: { updater.offer != nil }, set: { if !$0 { updater.offer = nil } })) {
+            Button("Cancel", role: .cancel) {}
+            Button("Update") { s.fork("update"); page = .log }
+        } message: { Text((updater.offer ?? "") + " Keep WinMac open.") }
+        .alert("WinMac", isPresented: Binding(get: { s.updated != nil }, set: { if !$0 { s.updated = nil } })) {
+            Button("Reopen WinMac") { reopen() }
+        } message: { Text(s.updated ?? "") }
         .alert("WinMac Updates", isPresented: Binding(get: { updater.notice != nil }, set: { if !$0 { updater.notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(updater.notice ?? "") }
@@ -109,6 +118,25 @@ struct Launcher: View {
             Section("WinMac") {
                 link("Community", "person.2", "https://fluxer.gg/z1ZmC3sG")
             }
+            Section {
+                ForEach([Page.mods], id: \.self) { item($0) }
+            } header: {
+                VStack(alignment: .leading, spacing: 10) {
+                    Divider()
+                    Text("Mods")
+                }
+            }
+            Section {
+                // A row outside a ForEach did not open its page when clicked.
+                ForEach([Page.m1m2], id: \.self) { item($0) }
+                action("Update M1-M2", "arrow.triangle.2.circlepath", "Gets the newest WinMac_M1_M2 and builds it. With nothing new it changes nothing.") { updater.check(manual: true) }
+                    .badge(updater.checking ? Text("Checking") : updater.available ? Text("New") : nil)
+            } header: {
+                VStack(alignment: .leading, spacing: 10) {
+                    Divider()
+                    Text("WinMac M1-M2")
+                }
+            }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) { mac }
@@ -122,6 +150,21 @@ struct Launcher: View {
 
     private func link(_ name: String, _ icon: String, _ address: String) -> some View {
         Link(destination: URL(string: address)!) { Label(name, systemImage: icon) }.buttonStyle(.plain)
+    }
+
+    /// A button in the sidebar. The game or a setup that runs has to end first.
+    private func action(_ name: String, _ icon: String, _ help: String, _ run: @escaping () -> Void) -> some View {
+        let busy = s.running || updater.checking || s.profile.isolated
+        return Button(action: run) { Label(name, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
+            .buttonStyle(.plain).disabled(busy).help(s.running ? "Quit the game, or wait for the setup that runs." : help)
+    }
+
+    private func reopen() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
+            if error == nil { DispatchQueue.main.async { NSApp.terminate(nil) } }
+        }
     }
 
     private var mac: some View {
@@ -172,32 +215,32 @@ struct Launcher: View {
             }
         case .log: PageBody { session }
         case .help: PageBody { help }
+        case .mods: PageBody { ModsPage(s: s) }
+        case .m1m2: PageBody { M1M2Page(s: s, updater: updater) { page = $0 } }
         }
     }
 
     @ViewBuilder private var update: some View {
-        if let release = updater.available {
-            HStack {
-                if updater.installing {
-                    ProgressView().controlSize(.small)
-                    Text(release.mirror == nil ? "Installing \(release.tag_name)… Keep WinMac open."
-                         : "Building \(release.tag_name) from the mirror (a few minutes)… Keep WinMac open.")
-                    Spacer()
-                } else {
-                    Text("WinMac \(release.tag_name) is available.").bold()
-                    if release.mirror != nil {
-                        Text("From the mirror, as GitHub didn’t answer.").foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if release.mirror == nil {
-                        Link("Release notes", destination: URL(string: "https://github.com/sahib453/WinMac/releases/latest")!)
-                    }
-                    Button("Later") { updater.available = nil }
-                    Button("Update & Restart") { updater.install() }
-                        .disabled(s.profile.isolated || s.running || updater.checking)
-                        .help("Finish setup or stop the game before updating.")
-                }
+        if updater.available && !s.running {
+            HStack(spacing: 12) {
+                Text("A newer WinMac_M1_M2 is available.").bold()
+                Spacer()
+                Link("What is new", destination: URL(string: "https://github.com/MarvinCdr/WinMac_M1_M2")!)
+                Button("Later") { updater.available = false }
+                Button("Update") { updater.check(manual: true) }.disabled(updater.checking)
             }.padding(.horizontal, 20).padding(.vertical, 10).background(mint.opacity(0.15)).background(.bar)
+        }
+        if let tag = updater.official {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(warning)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("The official WinMac \(tag) is out. Do not install it over this folder.").bold()
+                    Text("It would remove the M1-M2 changes, features and improvements. Wait for it in WinMac_M1_M2, and get it with Update M1-M2.").lineLimit(2)
+                }
+                Spacer()
+                Link("What is new", destination: URL(string: "https://github.com/sahib453/WinMac/releases/tag/\(tag)")!)
+                Button("OK") { updater.dismissOfficial() }
+            }.padding(.horizontal, 20).padding(.vertical, 10).background(warning.opacity(0.14)).background(.bar)
         }
     }
 

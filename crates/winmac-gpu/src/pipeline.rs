@@ -198,7 +198,7 @@ fn spill_to(dir: &std::path::Path, before: Option<&HashMap<[u8; 32], u64>>, shad
     let path = spill_path(dir, full);
     let there = match before.and_then(|b| b.get(full)) {
         Some(&size) => size == shader.size as u64,
-        // A previous run may have left a short file; seeking to the end costs less than the metadata under Wine.
+        // A run cut short may have left a short file; seeking to its end costs less than asking for its metadata.
         None => std::fs::File::open(&path)
             .and_then(|mut file| std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0)))
             .is_ok_and(|len| len == shader.size as u64),
@@ -271,6 +271,43 @@ pub(crate) struct Translated {
     /// (`buffer_*_format_*`, `tbuffer_*`): the native copy would need the
     /// typed view's texture, which the mirror does not give.
     pub(crate) format: bool,
+    /// The translated program's bytes when they may wait on disk ([`lean`]); `host.dxil` is empty then. `None`: they
+    /// are in `host.dxil`.
+    pub(crate) program: Option<lean::Program>,
+}
+
+/// A translated program's bytes, wherever they were.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) enum Dxil<'a> {
+    Held(&'a Vec<u8>),
+    Read(Arc<Vec<u8>>),
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl std::ops::Deref for Dxil<'_> {
+    type Target = Vec<u8>;
+    fn deref(&self) -> &Vec<u8> {
+        match self {
+            Dxil::Held(bytes) => bytes,
+            Dxil::Read(bytes) => bytes,
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Translated {
+    /// The program's bytes. The Metal path takes them from here, never from `host.dxil`.
+    pub(crate) fn dxil(&self) -> Dxil<'_> {
+        self.program.as_ref().map_or(Dxil::Held(&self.host.dxil), |p| Dxil::Read(p.bytes()))
+    }
+
+    /// With `WINMAC_LEAN_SHADERS`: the bytes move to where they can be let go of. `entry` is the cache entry they came from.
+    fn lean(mut self, entry: Option<std::path::PathBuf>) -> Self {
+        if lean::on() && entry.is_some() {
+            self.program = Some(lean::Program::new(std::mem::take(&mut self.host.dxil), entry));
+        }
+        self
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -296,7 +333,7 @@ impl Shader {
             .or_else(|| ray_clean_options(self.stage, &container))
             .unwrap_or_else(crate::shader_cache::runtime_options);
         let made = crate::shader_cache::host_shader_with(&container, winmac_shader::emit::Options { rect_vertices: true, ..options }).0?;
-        Ok((made.dxil != first.host.dxil).then_some(made))
+        Ok((made.dxil != *first.dxil()).then_some(made))
     }
 
     /// The translation, made on first use (or taken from the cache); a
@@ -305,6 +342,7 @@ impl Shader {
         self.translated
             .get_or_init(|| {
                 let (started, cpu) = (std::time::Instant::now(), thread_cpu());
+                let entry;
                 let (done, cached) = {
                     let mut container = self.container.lock().unwrap_or_else(|e| e.into_inner());
                     if container.is_empty()
@@ -315,7 +353,9 @@ impl Shader {
                     let _ = winmac_shader::emit::code_table_loads();
                     let _ = winmac_shader::emit::halves_order_sites();
                     let options = self.options.or_else(|| lighting_options(self.stage, &self.hash));
+                    let _ = winmac_pipeline::take_last_entry();
                     let done = translate(self.stage, &container, options);
+                    entry = winmac_pipeline::take_last_entry();
                     note_code_table_loads(&self.hash, &done);
                     note_halves_order(&self.hash, &done);
                     // After the translation, not before: if it panics, the
@@ -397,9 +437,16 @@ impl Shader {
                         crate::shader_replace::untranslated(&self.hash, self.stage);
                     }
                 }
-                done.ok()
+                done.ok().map(|t| t.lean(entry))
             })
             .as_ref()
+    }
+
+    /// Lets go of the translated program's bytes until someone wants them again ([`lean`]; nothing without the switch).
+    pub(crate) fn release_program(&self) {
+        if let Some(Some(Translated { program: Some(program), .. })) = self.translated.get() {
+            program.release();
+        }
     }
 }
 
@@ -510,6 +557,9 @@ fn reflection_resolve(stage: &str, hash: &str) -> bool {
 
 #[cfg(any(windows, target_os = "macos"))]
 fn lighting_options(stage: &str, hash: &str) -> Option<winmac_shader::emit::Options> {
+    if stage == "mesh" && pull_all() {
+        return Some(winmac_shader::emit::Options { dxil_fast_math: false, ..crate::shader_cache::runtime_options() });
+    }
     static GATHER: OnceLock<bool> = OnceLock::new();
     static REFLECTION: OnceLock<bool> = OnceLock::new();
     let gather = lighting_gather(stage, hash);
@@ -627,7 +677,7 @@ fn with_resources(
         );
     }
     let used = program.map(|p| p.used).unwrap_or_default();
-    Ok(Translated { host, used, format })
+    Ok(Translated { host, used, format, program: None })
 }
 
 /// mac (`WINMAC_SHADER_REPLACE`): the shader `s` with its
@@ -649,7 +699,7 @@ pub(crate) fn replaced(s: &Arc<Shader>) -> Option<Arc<Shader>> {
         .entry(key)
         .or_insert_with(|| {
             let (host, _) = crate::shader_replace::apply(&s.hash, s.stage, &translated.host)?;
-            Some(s.with_translation(Translated { host, used: translated.used.clone(), format: translated.format }))
+            Some(s.with_translation(Translated { host, used: translated.used.clone(), format: translated.format, program: None }))
         })
         .clone()
 }
@@ -798,6 +848,8 @@ pub(crate) fn translate_linked(
     let options = crate::legacy_mul::options_for(crate::shader_cache::runtime_options(), || {
         [Some(ms.full_hash), ps.map(|p| p.full_hash)]
     });
+    // As the mesh program by itself ([`lighting_options`]).
+    let options = winmac_shader::emit::Options { dxil_fast_math: options.dxil_fast_math && !pull_all(), ..options };
     let (translated, from_cache) = crate::shader_cache::host_linked(
         &ms.full_hash,
         ps.map(|p| &p.full_hash),
@@ -822,12 +874,14 @@ pub(crate) fn translate_linked(
                 host: ms_host,
                 used: ms_used,
                 format: ms_format,
+                program: None,
             });
             let pixel = match (ps, ps_host) {
                 (Some(p), Some(host)) => Some(p.with_translation(Translated {
                     host,
                     used: p.translated()?.used.clone(),
                     format: p.translated()?.format,
+                    program: None,
                 })),
                 _ => None,
             };
@@ -1027,16 +1081,45 @@ pub(crate) fn pull_more() -> (bool, bool) {
 pub(crate) fn mesh_pull() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::metal::on() && std::env::var("WINMAC_METAL_MESH_PULL").is_ok_and(|v| v.trim() == "1");
+        let asked = std::env::var("WINMAC_METAL_MESH_PULL").unwrap_or_default();
+        let on = crate::metal::on() && (asked.trim() == "1" || asked.trim() == "all");
         if on {
             tracing::info!(
                 invariant = pull_invariant(),
                 ahead = std::env::var("WINMAC_METAL_MESH_PULL_AHEAD").is_ok_and(|v| v.trim() == "1"),
-                "WINMAC_METAL_MESH_PULL=1: mesh draws run as compute before the pass and an indexed draw in it (invariant: only into depth targets no colour pass draws to; WINMAC_METAL_IR_FLAGS without 16 lifts that)"
+                "WINMAC_METAL_MESH_PULL: mesh draws run as compute before the pass and an indexed draw in it (invariant: only into depth targets no colour pass draws to; WINMAC_METAL_MESH_PULL=all lifts that)"
             );
         }
         on
     })
+}
+
+/// `WINMAC_METAL_MESH_PULL=all`: mesh draws of every pass are pulled. The bridge then converts mesh programs without
+/// the converter's position invariance (`ir_compat_flags`' bit 16), and they and their compute forms are translated
+/// without LLVM's fast-math flags ([`lighting_options`]), so that a depth pass and the colour pass over it, whichever
+/// way each is drawn, get the same positions.
+pub(crate) fn pull_all() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::metal::on() && std::env::var("WINMAC_METAL_MESH_PULL").is_ok_and(|v| v.trim() == "all"))
+}
+
+/// `WINMAC_METAL_MESH_PULL_AB=<seconds>` (a diagnostic, off unless set): by turns so long mesh draws are pulled and are
+/// not, said at each turn, to compare the GPU's milliseconds standing in one place.
+#[cfg(windows)]
+pub(crate) fn pull_turn() -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static EVERY: OnceLock<u64> = OnceLock::new();
+    static FROM: OnceLock<std::time::Instant> = OnceLock::new();
+    static TURN: AtomicU64 = AtomicU64::new(u64::MAX);
+    let every = *EVERY.get_or_init(|| std::env::var("WINMAC_METAL_MESH_PULL_AB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0));
+    if every == 0 {
+        return true;
+    }
+    let turn = FROM.get_or_init(std::time::Instant::now).elapsed().as_secs() / every;
+    if TURN.swap(turn, Relaxed) != turn {
+        tracing::info!("WINMAC_METAL_MESH_PULL_AB: turn {turn}: {}", if turn % 2 == 0 { "pulled" } else { "mesh draws" });
+    }
+    turn % 2 == 0
 }
 
 /// `WINMAC_METAL_MESH_PULL`: whether the converter keeps positions invariant
@@ -1049,6 +1132,9 @@ pub(crate) fn mesh_pull() -> bool {
 pub(crate) fn pull_invariant() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
+        if pull_all() {
+            return false;
+        }
         let mask = std::env::var("WINMAC_METAL_IR_FLAGS").ok().and_then(|v| {
             let v = v.trim().to_ascii_lowercase();
             match v.strip_prefix("0x") {
@@ -1101,8 +1187,8 @@ pub(crate) fn translate_pull(ms: &Shader, keep: Option<winmac_shader::emit::Pull
     let base = ms.translated()?;
     // `WINMAC_METAL_MESH_PULL_MORE=clip`: a program with clip distances only with the switch, and only such a
     // program is translated with the option (the others' forms and cache places stay).
-    let plain = winmac_shader::emit::mesh_pullable(&base.host.dxil);
-    let clip = !plain && pull_more().0 && winmac_shader::emit::mesh_pullable_with(&base.host.dxil, true);
+    let plain = winmac_shader::emit::mesh_pullable(&base.dxil());
+    let clip = !plain && pull_more().0 && winmac_shader::emit::mesh_pullable_with(&base.dxil(), true);
     let result = if !plain && !clip {
         None
     } else {
@@ -1776,6 +1862,8 @@ static FUNCTIONS: Table<24> = {
 #[cfg(windows)]
 mod builder;
 #[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod lean;
+#[cfg(any(windows, target_os = "macos"))]
 mod depth16_bias;
 #[cfg(target_os = "macos")]
 pub(crate) mod d3d12_types;
@@ -2122,7 +2210,7 @@ mod tests {
         for size in [0, bytes.len() - 1, bytes.len() + 1] {
             std::fs::write(&path, vec![0; size]).unwrap();
             let shader = Shader::new("pixel", bytes);
-            spill_to(dir.path(), &shader, &full);
+            spill_to(dir.path(), None, &shader, &full);
             assert_eq!(shader.spilled.get(), Some(&full));
             assert!(shader.container.lock().unwrap().is_empty());
             assert_eq!(crate::read_file(&path).unwrap(), bytes, "old length {size}");

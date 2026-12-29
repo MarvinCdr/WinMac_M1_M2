@@ -27,6 +27,7 @@ grep -q 'if (mode == PLAIN || mode == COMPUTE_PLAIN)' "$bridge" ||
 {
     printf '#include <assert.h>\n#include <dispatch/dispatch.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n'
     awk '/^enum \{.*COMPUTE_PLAIN.*\};$/{print; exit}' "$bridge"
+    sed -n '/^static _Thread_local int converting_mesh;/p; /^static int mesh_pull_all(/,/^}/p; /^static int dxil_is_mesh(/,/^}/p' "$bridge" | sed 's/u64/uint64_t/g'
     sed -n '/^static int ir_compute_nobounds(/,/^}/p; /^static uint64_t ir_stage_flags(uint64_t base, int mode, int compute_nobounds)$/,/^}/p' "$bridge"
     cat <<'SRC'
 #define CHECKS 1ull
@@ -48,6 +49,18 @@ int main(void)
             assert(ir_stage_flags(base, graphics[g], 0) == base);
         }
     }
+
+    // WINMAC_METAL_MESH_PULL=all: mesh programs alone go without position invariance (16).
+    setenv("WINMAC_METAL_MESH_PULL", "all", 1);
+    assert(ir_stage_flags(bases[0], PLAIN, 0) == bases[0]);
+    converting_mesh = 1;
+    assert(ir_stage_flags(bases[0], PLAIN, 0) == (bases[0] & ~16ull));
+    converting_mesh = 0;
+    uint32_t box[16] = {0x43425844};
+    box[7] = 1; box[8] = 36; box[9] = 0x4C495844; box[10] = 4; box[11] = 13 << 16 | 0x66;
+    assert(dxil_is_mesh((const uint8_t *)box, sizeof box) && !dxil_is_mesh((const uint8_t *)box, 40));
+    box[11] = 5 << 16 | 0x66;
+    assert(!dxil_is_mesh((const uint8_t *)box, sizeof box));
 
     setenv("WINMAC_METAL_BOUNDS", "graphics", 1);
     static int seen[64];

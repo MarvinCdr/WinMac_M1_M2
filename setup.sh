@@ -13,6 +13,8 @@ cd "$ROOT"
 [[ -f $ROOT/tools/macos/host-banner.sh ]] && sh "$ROOT/tools/macos/host-banner.sh" "$ROOT" >&2 || true
 say() { print -P "%F{cyan}==>%f $*"; }
 die() { print -P "%F{red}error:%f $*" >&2; exit 1; }
+# Compilers join folders with colons, so one in a folder's name ends the build after half an hour with an unclear error (#824).
+[[ $ROOT != *:* ]] || die "a folder in this path has a colon (:) or, in Finder, a slash (/) in its name, which the build tools cannot read. Rename it and start again: $ROOT"
 
 # 1. The Mac itself.
 [[ $(uname -m) == arm64 ]] || die "this needs an Apple Silicon Mac (M1 or newer)"

@@ -42,7 +42,8 @@ let quick = [
     // thing saved, so another choice here puts everything back as it was.
     Option("CONSOLE", "Console profile", "series-x:Series X|ps5-pro:PS5 Pro look (Series X, more detail)", "Series X needs more memory and GPU power."),
     Option("OUTPUT", "Output size", "640x360:*** 640x360 (Monitor)|640x400:*** 640x400 (Mac)|768x432:*** 768x432 (Monitor)|768x480:*** 768x480 (Mac)|896x504:*** 896x504 (Monitor)|960x540:*** 960x540 (Monitor)|960x600:*** 960x600 (Mac)|1024x576:*** 1024x576 (Monitor)|1024x640:*** 1024x640 (Mac)|1152x648:*** 1152x648 (Monitor)|1152x720:*** 1152x720 (Mac)|1280x720:1280x720 (Monitor)|1280x800:*** 1280x800 (Mac)|1408x792:*** 1408x792 (Monitor)|1440x900:*** 1440x900 (Mac)|1600x900:*** 1600x900 (Monitor)|1664x936:1664x936 (Monitor)|1680x1050:*** 1680x1050 (Mac)|1792x1008:*** 1792x1008 (Monitor)|1728x1080:1728x1080 (Mac)|1920x1080:1920x1080 (Monitor)|1920x1200:*** 1920x1200 (Mac)|2048x1152:*** 2048x1152 (Monitor)|2048x1280:*** 2048x1280 (Mac)|2304x1296:*** 2304x1296 (Monitor)|2304x1440:2304x1440 (Mac)|2560x1440:2560x1440 (Monitor)|2560x1600:*** 2560x1600 (Mac)|2880x1620:*** 2880x1620 (Monitor)|2880x1800:*** 2880x1800 (Mac)|3024x1890:*** 3024x1890 (Mac)|3200x1800:*** 3200x1800 (Monitor)|3456x2160:*** 3456x2160 (Mac)|3840x2160:3840x2160 (Monitor)|3840x2400:*** 3840x2400 (Mac)|5120x2880:*** 5120x2880 (Monitor)|5120x3200:*** 5120x3200 (Mac)|6912x4320:*** 6912x4320 (Mac)|7680x4320:*** 7680x4320 (Monitor)", "Series S normally outputs 1920 × 1080. The 16:10 sizes fill a MacBook screen with no black bars; At 2304 × 1440 on Series S, set Render quality to 44% to keep most of the frame rate. 2560 × 1440 and 3840 × 2160 need the Series X profile."),
-    Option("RAYS", "Lighting", "0:No rays (fill)|1:Hardware rays|compute:Compute rays|hybrid:Hybrid (experimental)")
+    Option("RAYS", "Lighting", "0:No rays (fill)|1:Hardware rays|compute:Compute rays|hybrid:Hybrid (experimental)"),
+    Option("APP", "Game as its own app", "1:On|0:Off", "macOS turns Game Mode on for the game in full screen. Screen recording and agents can also select it by name. On native ARM64 Wine this needs a loader such as CrossOver Preview's.")
 ]
 let renderQuality = Option("UPSCALER_MODE", "Render quality",
     "quality:Quality|70%|68%|" + ((44...66).reversed().filter { $0 != 58 } + [42, 40, 38, 35, 33]).map { "\($0)%" }.joined(separator: "|"),
@@ -68,8 +69,8 @@ let display = [
            "A shadow that moves with the camera (the car's own): its edge is taken from where the two frames agree better. Stronger also catches faint shadows."),
     Option("METALFX_FG_ZVD_RIM", "ZverDVD: picture edge line", "1:Remove|0:As made", "Removes a thin bright line along the picture's sides and bottom when driving ahead."),
     // m2pro: MetalDuck generator's own settings (fg-duck.h).
-    Option("METALFX_FG_DUCK_MULT", "MetalDuck: frames shown", "2:2x (one made frame)|3:3x (two)|4:4x (three)",
-           "How many pictures are shown for each real one. The motion is searched once for all of them, so each further frame costs less than the first. More of them look smoother, not faster: the controls answer at the real frame rate.", def: "2x (one made frame)"),
+    Option("METALFX_FG_DUCK_MULT", "MetalDuck: frames shown", "1.5:1.5x|2:2x (one made frame)|2.5:2.5x|3:3x (two)|3.5:3.5x|4:4x (three)|4.5:4.5x|5:5x (four)|5.5:5.5x|6:6x (five)|6.5:6.5x",
+           "How many pictures are shown for each real one. The motion is searched once for all of them, so each further frame costs less than the first. Whole numbers move most evenly: with a half, one real frame gets one made frame more than the next. More of them look smoother, not faster: the controls answer at the real frame rate.", def: "2x (one made frame)"),
     Option("METALFX_FG_DUCK_TEXT", "MetalDuck: whole text", "1:On|0:Off",
            "Letters, the map and other things that stand still on screen are kept whole in the made frames. They would be moved a little with the world behind them otherwise.", def: "Off"),
     Option("METALFX_FG_DUCK_GUARD", "MetalDuck: artifact guard", "balanced:Balanced|soft:Soft (for ~13 fps)|strong:Strong|off:Off",
@@ -78,6 +79,7 @@ let display = [
            "The pictures: motion found by comparing the two frames, as MetalDuck does without Vision. Game motion + pictures: the game's exact motion vectors, with the picture search fixing where they are wrong (smoke, shadows, glass).", def: "The pictures"),
     Option("METAL_ASPECT_16_9", "Aspect ratio", "0:Stretch to fill", "Fit keeps the picture in proportion with black bars where needed. Stretch fills the window or fullscreen display."),
     Option("METAL_PRESENT_FILTER", "Scaling filter", "nearest:Nearest|linear:Linear|metalfx:MetalFX|edge:Edge", "Edge: a cheaper scaler than MetalFX on the Metal 4 path."),
+    Option("METAL_QUIT_KEY", "Command-Q quits at once", "1:On|0:Off", "Ends the game immediately, like Force Quit. Unsaved progress is lost."),
     Option("METAL_RETINA", "Retina resolution", "1:On|0:Off", "Try Off if the window stays black."),
     Option("HDR", "HDR (HDR10)", "1:On|0:Off",
            "Highlights go brighter than white on a screen with HDR, such as a MacBook Pro's XDR display. Other screens stay in SDR. On M5 Macs generated frames show much less tearing with it. You can also turn it off and on in the game: F10, HDR page. If the picture freezes at the start, turn it off."),
@@ -114,12 +116,13 @@ let screenEffects = [
     Option("HEAT_HAZE", "Heat haze", "1:On|0:Off", "Off removes heat shimmer. The sky and haze stay.")
 ]
 let inputOptions = [
-    Option("KEYMAP", "Control layout", "pc:PC|xbox:Xbox (pre-PR #21)|legacy:Legacy",
-           "Xbox restores the original controls and icons. Change layouts before launching."),
+    Option("KEYMAP", "Control layout", "pc:PC|playstation:PlayStation|xbox:Xbox (pre-PR #21)|legacy:Legacy",
+           "PlayStation uses the PC keys with Cross, Circle, Square and Triangle prompts. Xbox restores the original controls and icons. Change layouts before launching."),
     Option("KEYS", "Press Enter on startup", ":Off", "By default, presses Enter after 20, 30 and 40 seconds."),
     Option("PROMPTS", "Button prompts", "auto:Follow input|keyboard:Keyboard|xbox:Xbox|playstation:PlayStation|nintendo:Nintendo",
            "Native DualSense input follows the last device used by default. Xbox layout keeps Xbox icons. Custom icons require a supported game build."),
     Option("HOST_PADS", "Game controllers", "1:On|0:Off", "Pair a DualSense, Xbox or other SDL-compatible controller with macOS before play."),
+    Option("NATIVE_ANY_PAD", "Other controllers natively", "1:On|0:Off", "With DualSense native input on, also reads a DualShock 4 or another controller that macOS pairs but the game does not see."),
     Option("ONE_PAD", "Combine keyboard and controllers", "1:On|0:Off", "On by default. Turn off to expose separate controllers."),
     Option("MOUSE_PAD", "Mouse look"),
     Option("MOUSE_SENS", "Mouse speed", "0.5|0.75|1|1.25|1.5|1.75|2|2.5|3"),
@@ -174,6 +177,8 @@ let rayOptions = [
            "With the indoor sky fix: a barrier between the fix's small passes only where one reads what another writes. M2 Pro: about 75% of those barriers left out, ray-structure GPU time per run 6.5-10 → 5-6 ms, same picture, no faults.", def: "Off"),
     Option("MTL4_RT_M3_SPLIT", "Indoor sky fix: structures side by side", "1:On|0:Off",
            "With the indoor sky fix: the ray structures that do not wait for each other are prepared at the same time instead of one after the other. Same rays, same picture. In play on an M2 Pro, structure work took about 38% less GPU time while moving fast, and the same standing still.", def: "Off"),
+    Option("REFLECT_MOST", "Reflection ray cap (trims every RT mode)", "200:200,000 rays|190:190,000 rays|180:180,000 rays|170:170,000 rays|160:160,000 rays|150:150,000 rays|140:140,000 rays|130:130,000 rays|120:120,000 rays|110:110,000 rays|100:100,000 rays|90:90,000 rays|80:80,000 rays|70:70,000 rays|60:60,000 rays|50:50,000 rays|40:40,000 rays|30:30,000 rays|20:20,000 rays",
+           "The most reflection rays in one frame. It trims whatever the RT mode is, Complete and Enhanced 100% included: with a cap, Complete is no longer every ray. Only frames that ask for more rays than this lose some, and there some pixels take a neighbour's reflection. Lower is lighter and noisier. Off keeps every ray the game asks for. Gain not measured yet.", def: "Off, no cap"),
     Option("MTL4_CLAMP_BARRIER", "Fewer cuts in GPU work", "1:On|0:Off",
            "A light wait instead of a new block of work where the engine checks the size of indirect tasks. M2 Pro: no gain seen standing still, and one player saw reflections move oddly while turning the camera in a session with it (cause not confirmed). Off is the safe choice.", def: "Off"),
     Option("METAL_RT_WORLD", "Merged world", "1:On|0:Off",
@@ -248,8 +253,8 @@ let zverdvdOptions = [
            "A texture uploaded for the first time is read once to check it, not twice. Less CPU time while streaming.", def: "Off"),
     Option("METAL_RECT_VERTEX", "Rectangles without mesh emulation", "1:On|0:Off",
            "Rectangle draws (tiled lighting, weathering) are completed by their own vertex program instead of the mesh emulation, which costs the M2 a gap before each pass. ZverDVD: GPU −1.7 ms. Translates some shaders again once.", def: "Off"),
-    Option("METAL_MESH_PULL", "Mesh draws as compute", "1:On|0:Off",
-           "Mesh draws run as compute before their pass, then as a plain draw (the M2 has no mesh hardware). ZverDVD: frame −7.4 ms, GPU −8.8 ms on an M1 Max. Here only shadow and depth-only passes. Works on both the Metal 4 and Metal 3 queues. May show glass or edge glitches on the M2. Translates shaders again once.", def: "Off"),
+    Option("METAL_MESH_PULL", "Mesh draws as compute", "all:Every pass|1:Shadow maps only|0:Off",
+           "Mesh draws run as compute before their pass, then as a plain draw (the M2 has no mesh hardware). A pass of 32 draws on an M2 Pro: 234 µs of GPU time without, 87 with it. Every pass is where the gain is; ZverDVD had GPU −8.8 ms on an M1 Max. The game’s mesh shaders are translated again once.", def: "Off"),
     Option("METAL_MESH_PULL_MORE", "Mesh pull: more pipelines", "clip,linked:Clip + linked|clip:Clip distances only|linked:Linked pairs only",
            "With Mesh draws as compute on: meshes with clip distances and linked mesh/pixel pairs are pulled too. ZverDVD: un-pulled draws 144 → 0, frame 59.3 → 57.2 ms (one run). Translates those meshes again once.", def: "Off"),
     Option("METAL_PULL_ONE_ENC", "Mesh pull: one encoder", "1:On|0:Off",
@@ -412,6 +417,7 @@ extension Settings {
         let prefix = PadOptions.prefix
         func on(_ suffix: String) -> Bool { padValue(prefix + suffix, parent: parent) == "1" }
         if key == "WINMAC_PROMPTS" {
+            if playstationLayout { return "The PlayStation layout always shows PlayStation prompts. Choose PC to change them." }
             return xboxLayout ? "In Controls, set Control layout to PC or Legacy to change button prompts." : nil
         }
         if key == prefix { return nil }
@@ -470,6 +476,7 @@ extension Settings {
             case "WINMAC_PROMPTS":
                 let layout = padValue("WINMAC_KEYMAP", parent: parent)
                 if layout == "xbox" { return "xbox" }
+                if layout == "playstation" { return "playstation" }
                 if padValue(PadOptions.prefix, parent: parent) == "1",
                    padValue("WINMAC_HOST_PADS", parent: parent) != "0" { return "auto" }
                 return layout == "legacy" ? "xbox" : "keyboard"
@@ -521,6 +528,14 @@ struct Settings: Codable {
     mutating func migrateAspectRatio() {
         let key = "WINMAC_METAL_ASPECT_16_9"
         if let old = extra.removeValue(forKey: key), values[key] == nil, old == "0" {
+            values[key] = old
+        }
+    }
+
+    // So could this one, and a custom value would win over the option's menu.
+    mutating func migrateGameApp() {
+        let key = "WINMAC_APP"
+        if let old = extra.removeValue(forKey: key), values[key] == nil, ["0", "1"].contains(old) {
             values[key] = old
         }
     }
@@ -663,12 +678,16 @@ struct Settings: Codable {
         .init(majorVersion: 26, minorVersion: 0, patchVersion: 0))
 
     var xboxLayout: Bool { values["WINMAC_KEYMAP"] == "xbox" }
+    /// The PC keyboard layout with the title's prompts fixed to PlayStation symbols (the runtime's
+    /// WINMAC_PROMPTS=playstation hook). The runtime itself only knows pc, xbox and legacy.
+    var playstationLayout: Bool { values["WINMAC_KEYMAP"] == "playstation" }
 
     var active: [Option] {
         var options = commonOptions
         if xboxLayout {
             options.removeAll { ["WINMAC_PROMPTS", "WINMAC_ONE_PAD"].contains($0.id) }
         }
+        if playstationLayout { options.removeAll { $0.id == "WINMAC_PROMPTS" } }
         switch values["RAYS"] {
         case "compute": options += compute
         case "hybrid": options += hybrid
@@ -748,6 +767,10 @@ struct Settings: Codable {
         if xboxLayout {
             result["WINMAC_PROMPTS"] = "xbox"
             result["WINMAC_ONE_PAD"] = "0"
+        }
+        if playstationLayout {
+            result["WINMAC_KEYMAP"] = "pc"
+            result["WINMAC_PROMPTS"] = "playstation"
         }
         result["WINMAC_GPU"] = "metal"
         if hardwareRays {
@@ -935,6 +958,18 @@ struct Settings: Codable {
         return p
     }
 
+    /// Installs or updates this fork: `what` is "install", with one part's name or none, or "update".
+    static func forkProcess(root: URL, _ what: [String], dmg: URL?) -> Process {
+        let p = Process()
+        p.currentDirectoryURL = root
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [root.appendingPathComponent("tools/macos/fork.sh").path] + what
+        var env = baseEnvironment
+        if let dmg { env["GPTK_DMG"] = dmg.path }
+        p.environment = env
+        return p
+    }
+
     static func setupProcess(root: URL, dmg: URL?) -> Process {
         let p = Process()
         p.currentDirectoryURL = root
@@ -1083,6 +1118,7 @@ struct LaunchProfile {
     func restore(_ data: Data?) -> Settings {
         var saved = data.flatMap { try? JSONDecoder().decode(Settings.self, from: $0) } ?? seed
         saved.migrateAspectRatio()
+        saved.migrateGameApp()
         saved.migratePad()
         if saved.values[renderQuality.id] == "balanced" { saved.values[renderQuality.id] = nil }
         return saved

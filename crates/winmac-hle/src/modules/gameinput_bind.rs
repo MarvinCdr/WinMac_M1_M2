@@ -305,8 +305,9 @@ fn same(a: &str, b: &str) -> bool {
 pub(super) fn rewrite(text: &str, action: &str, keys: Option<&str>) -> String {
     let default = actions().find(|(name, _)| *name == action).map(|(_, keys)| keys);
     let keys = keys.filter(|k| default.is_none_or(|d| !same(k, d)));
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut lines: Vec<String> = text.split(newline).map(str::to_owned).collect();
+    // Each line keeps its own ending: a file edited on two systems can hold both kinds.
+    let cr = if text.contains("\r\n") { "\r" } else { "" };
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
     let own: Vec<usize> = (0..lines.len()).filter(|&i| line_action(&lines[i]).as_deref() == Some(action)).collect();
     for &i in &own {
         lines[i] = format!("; {}", lines[i]);
@@ -314,14 +315,15 @@ pub(super) fn rewrite(text: &str, action: &str, keys: Option<&str>) -> String {
     if let Some(keys) = keys {
         let line = format!("{action} = {}", keys.trim().to_ascii_uppercase());
         match own.last() {
-            Some(&i) => lines[i] = line,
+            Some(&i) => lines[i] = if lines[i].ends_with('\r') { line + "\r" } else { line },
+            None if lines.last().is_some_and(String::is_empty) => lines.insert(lines.len() - 1, line + cr),
             None => {
-                let at = if lines.last().is_some_and(String::is_empty) { lines.len() - 1 } else { lines.len() };
-                lines.insert(at, line);
+                lines.last_mut().expect("split gives one line at least").push_str(cr);
+                lines.push(line);
             }
         }
     }
-    lines.join(newline)
+    lines.join("\n")
 }
 
 /// Binds `action` to `keys` in the file (`None`: back to the default) and has the input poll reload it.
@@ -462,6 +464,14 @@ fn a_binding_after_a_byte_order_mark_goes_back_to_its_default() {
     let text = rewrite(&format!("\u{feff}{action} = F12\n"), action, None);
     let (_, keys, own) = key_texts(&text).into_iter().find(|(name, _, _)| *name == action).unwrap();
     assert!(!own && same(&keys, default), "{text:?}");
+}
+
+#[test]
+fn mixed_line_endings_keep_every_other_binding() {
+    let text = "\u{feff}sprint = F11\njump = X\r\nreload = C\r\n";
+    assert_eq!(rewrite(text, "sprint", Some("F12")), "sprint = F12\njump = X\r\nreload = C\r\n");
+    assert_eq!(rewrite(text, "jump", Some("F12")), "\u{feff}sprint = F11\njump = F12\r\nreload = C\r\n");
+    assert_eq!(rewrite("jump = X\r\nreload = C", "sprint", Some("F12")), "jump = X\r\nreload = C\r\nsprint = F12");
 }
 
 #[test]

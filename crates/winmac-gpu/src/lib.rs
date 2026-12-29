@@ -153,6 +153,8 @@ pub mod pause;
 // mac: `WINMAC_HAIR_ROWS=1`, off by default.
 #[cfg(windows)]
 mod hair_rows;
+// mac: the lamps with new shadows follow the GPU's time (`WINMAC_LAMP_SHADOWS`); plain std, so its tests run everywhere.
+pub mod lamps;
 mod hold;
 #[cfg(windows)]
 mod host;
@@ -229,6 +231,7 @@ mod ranges;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, target_os = "macos", test))]
 mod ray_skip;
+mod reflect_new;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod wind_steps;

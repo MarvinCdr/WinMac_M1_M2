@@ -1,11 +1,11 @@
-// WINMAC_METALFX_FG_DUCK_MULT=3|4 (2 unless set): MetalDuck makes two or three frames between two real ones, and a thread of
+// WINMAC_METALFX_FG_DUCK_MULT=1.5 to 6.5 in halves (2 unless set): MetalDuck makes up to six frames between two real ones, and a thread of
 // their own shows them. After Silvex's fg-line.h and fg-multi.h (engine 1.3-20, GPL-3.0), for MetalDuck's passes.
 //
 // A layer has three drawables and 4x shows four pictures a rendered frame: taken one by one on the submit thread, that
 // thread would stand in nextDrawable and the GPU would go without work. So every picture is drawn into a texture of the
 // drawable's size, and this thread copies it to a drawable in its turn. It adds one copy for each picture shown. While it
 // is on, all pictures go this way, also those without frame generation: two ways to the screen would mix up their order.
-enum { FG_LINE_TEX = 8, FG_MADE_MAX = 3 };
+enum { FG_LINE_TEX = 16, FG_MADE_MAX = 6 };
 
 static __strong id<MTLTexture> fg_line_tex[FG_LINE_TEX];
 static dispatch_semaphore_t fg_line_sem[FG_LINE_TEX];
@@ -20,14 +20,27 @@ static _Atomic u64 fg_line_shown, fg_line_dropped;
 static id<MTLTexture> fg_multi_tex[FG_MADE_MAX - 1];    // the made frames after the first
 static u64 fg_multi_w[FG_MADE_MAX - 1], fg_multi_h[FG_MADE_MAX - 1], fg_multi_fmt[FG_MADE_MAX - 1], fg_multi_usage[FG_MADE_MAX - 1];
 
-static int fg_multiplier(void)
+// Half steps too: 1.5 to 6.5. With 2.5 one real frame gets one made frame after it and the next gets two.
+static double fg_multi_asked(void)
 {
-    static int n;
-    if (!n) {
+    static double m;
+    if (!m) {
         const char *e = getenv("WINMAC_METALFX_FG_DUCK_MULT");
-        int asked = e ? atoi(e) : 2;
-        n = fg_engine() == 2 && asked >= 3 ? (asked > FG_MADE_MAX + 1 ? FG_MADE_MAX + 1 : asked) : 2;
+        double asked = fg_engine() == 2 && e ? atof(e) : 2;
+        m = asked >= 1.25 ? floor(asked * 2 + 0.5) / 2 : 2; // to the nearest half; also what is no number
+        if (m > FG_MADE_MAX + 0.5) m = FG_MADE_MAX + 0.5;
     }
+    return m;
+}
+static BOOL fg_multi_on(void) { return fg_multi_asked() != 2; }
+static int fg_multiplier(void) { return (int)ceil(fg_multi_asked()); } // the most pictures one real frame gives
+// Made frames for the next real one, 0 to FG_MADE_MAX. The presenting thread's.
+static int fg_multi_next(void)
+{
+    static double owed;
+    owed += fg_multi_asked() - 1;
+    int n = (int)owed;
+    owed -= n;
     return n;
 }
 
@@ -61,16 +74,19 @@ static BOOL fg_line_setup(MTLPixelFormat format)
         fg_line_format = format;
         fg_line_gpu = gpu;
         fg_line_copy = pso;
-        fprintf(stderr, "winmac_metal: MetalDuck makes %d frames for each real one, shown from a thread of their own (WINMAC_METALFX_FG_DUCK_MULT=%d)\n",
-                fg_multiplier() - 1, fg_multiplier());
+        fprintf(stderr, "winmac_metal: MetalDuck makes %.1f frames for each real one, shown from a thread of their own (WINMAC_METALFX_FG_DUCK_MULT=%.1f)\n",
+                fg_multi_asked() - 1, fg_multi_asked());
     });
     return fg_line_copy && fg_line_format == format;
 }
 
+// Two real frames' pictures and two more: 8 textures up to 3x, 16 with 6.5x.
+static int fg_line_places(void) { int n = fg_multiplier() * 2 + 2; return n < 8 ? 8 : n; }
+
 // A texture to draw the next picture into, and its place. nil: none came free in time.
 static id<MTLTexture> fg_line_take(int *place)
 {
-    int i = (int)(fg_line_next % FG_LINE_TEX);
+    int i = (int)(fg_line_next % (u64)fg_line_places());
     if (dispatch_semaphore_wait(fg_line_sem[i], dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) return nil;
     CGSize size = layer.drawableSize;
     NSUInteger w = (NSUInteger)size.width, h = (NSUInteger)size.height;

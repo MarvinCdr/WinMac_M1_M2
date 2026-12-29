@@ -25,12 +25,12 @@ func pipeline(fast: Bool, mesh: Bool) throws -> MTLComputePipelineState {
 
 let args = device.makeBuffer(length: 32, options: .storageModeShared)!
 let output = device.makeBuffer(length: 64, options: .storageModeShared)!
-func run(_ pipeline: MTLComputePipelineState, kind: UInt32, count: UInt32, budget: UInt32) -> Data {
-    let input: [UInt32] = [3, 2, 1, 0, 0, count]
+func run(_ pipeline: MTLComputePipelineState, kind: UInt32, count: UInt32, budget: UInt32, vertices: UInt32 = 3, least: UInt32 = 0) -> Data {
+    let input: [UInt32] = [vertices, 2, 1, 0, 0, count]
     input.withUnsafeBytes { args.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
     // One ClampJob. Output starts after the budget and a padding word.
     let job: [UInt64] = [args.gpuAddress, args.gpuAddress + 20, 8 | UInt64(kind) << 32,
-                         20 | 1 << 32, 1 | 65535 << 32, 32]
+                         20 | 1 << 32, 1 | 65535 << 32, 32 | UInt64(least) << 32]
     memset(output.contents(), 0xaa, output.length)
     output.contents().storeBytes(of: budget, as: UInt32.self)
     let buffer = queue.makeCommandBuffer()!
@@ -60,6 +60,17 @@ for mesh in [false, true] {
                 precondition(a == b, "kind \(kind), count \(count), budget \(budget), mesh \(mesh)")
             }
         }
+    }
+}
+// A draw of fewer vertices than its primitive has runs nothing: no vertices and no instances; a whole one is as it was.
+for fast in [false, true] {
+    let p = try pipeline(fast: fast, mesh: false)
+    let head = { (d: Data) in d.withUnsafeBytes { [$0.load(fromByteOffset: 8, as: UInt32.self), $0.load(fromByteOffset: 12, as: UInt32.self)] } }
+    for kind in UInt32(0)...1 {
+        precondition(head(run(p, kind: kind, count: 1, budget: 0, vertices: 2, least: 3)) == [0, 0])
+        precondition(head(run(p, kind: kind, count: 1, budget: 0, vertices: 2, least: 2)) == [2, 2])
+        precondition(head(run(p, kind: kind, count: 1, budget: 0, vertices: 3, least: 3)) == [3, 2])
+        precondition(head(run(p, kind: kind, count: 1, budget: 1 << 27, vertices: 3, least: 3)) == [0, 0])
     }
 }
 print("Single-record clamp matches the original kernel on", device.name)

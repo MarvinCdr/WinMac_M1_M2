@@ -204,6 +204,7 @@ fi
 d WINMAC_METAL_TEX_MIP_DROP 0
 # A relative game path is made absolute before the cd; a Z:\ path names no file here and passes as it is.
 case "$exe" in /*) ;; *) [ -f "$exe" ] && exe="$PWD/$exe" ;; esac
+case "${WINMAC_APP_ICON:-}" in ''|/*) ;; *) WINMAC_APP_ICON="$PWD/$WINMAC_APP_ICON" ;; esac
 # WINMAC_PRO_LOOK=1 turns the title's own picture settings up further than a console does, on top of Series X.
 if [ "${WINMAC_PRO_LOOK:-0}" = 1 ]; then
     d WINMAC_CONSOLE series-x

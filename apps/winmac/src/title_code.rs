@@ -68,7 +68,7 @@ impl Unbound {
     pub(crate) fn open() -> Option<Unbound> {
         #[link(name = "kernel32")]
         unsafe extern "system" {
-            fn VirtualAlloc(address: *const u8, size: usize, kind: u32, protect: u32) -> *mut u8;
+            fn VirtualAlloc(at: *const core::ffi::c_void, size: usize, kind: u32, protect: u32) -> *mut core::ffi::c_void;
         }
         const MEM_COMMIT_AND_RESERVE: u32 = 0x3000;
         const PAGE_EXECUTE_READWRITE: u32 = 0x40;
@@ -83,7 +83,7 @@ impl Unbound {
         let (sections, table) = (u16_at(pe + 6), pe + 24 + u16_at(pe + 20));
         let size = u32_at(pe + 24 + 56);
         // SAFETY: fresh memory of the image's size, written inside it.
-        let base = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_COMMIT_AND_RESERVE, PAGE_EXECUTE_READWRITE) };
+        let base = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_COMMIT_AND_RESERVE, PAGE_EXECUTE_READWRITE) }.cast::<u8>();
         assert!(!base.is_null(), "no {size} bytes for the image");
         for section in (0..sections).map(|i| table + 40 * i) {
             let (len, to, from) = (u32_at(section + 16), u32_at(section + 12), u32_at(section + 20));

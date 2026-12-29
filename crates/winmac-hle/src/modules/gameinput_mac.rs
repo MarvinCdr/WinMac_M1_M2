@@ -97,7 +97,6 @@ const LATCH_HOLD: u64 = 15_000;
 /// With no reading handed out for this long (µs) the latch lets go, so that a
 /// title that stops asking for a pad never finds a button stuck down.
 const LATCH_MAX: u64 = 2_000_000;
-
 /// A trigger let go by more than this since the title saw it: a release it has to see.
 const TRIGGER_RELEASE: f32 = 0.25;
 
@@ -1652,5 +1651,29 @@ mod tests {
         // Gas held with a small wobble is no release.
         assert_eq!(read(&[1.0], 500), 1.0);
         assert_eq!(read(&[0.9, 1.0], 600), 1.0);
+    }
+
+    #[test]
+    fn trigger_release_and_repull_between_reads_shows_release_first() {
+        let mut mac = latch_for_tests(0);
+        let trig = |rt: f32| {
+            Some(PadState {
+                right_trigger: rt,
+                ..PadState::default()
+            })
+        };
+        // First pull is seen and handed out.
+        assert_eq!(mac.latch(0, trig(1.0), 10).unwrap().right_trigger, 1.0);
+        mac.handed(0, 15);
+        // Released (<= 0.10) then pulled again before the next read:
+        // the release is shown first instead of latching the peak at 1.0.
+        mac.latch(0, trig(0.05), 20);
+        assert_eq!(mac.latch(0, trig(0.9), 30).unwrap().right_trigger, 0.05);
+        mac.handed(0, 35);
+        // The queued re-pull is delivered on the next reading even if now released.
+        assert_eq!(mac.latch(0, trig(0.0), 40).unwrap().right_trigger, 0.9);
+        mac.handed(0, 45);
+        // Following reading settles back to rest.
+        assert_eq!(mac.latch(0, trig(0.0), 50).unwrap().right_trigger, 0.0);
     }
 }

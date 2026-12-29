@@ -21,4 +21,6 @@ check WINMAC_RAYS_QUALITY=10 "2 8.25 4 1 1 3 bounce"
 check WINMAC_RAYS_QUALITY=5 "- - - - 1 3"
 for bad in 0 4 101 1000 x 7x ""; do check "WINMAC_RAYS_QUALITY=$bad" "2 - - - - -"; done
 check "WINMAC_RAYS_QUALITY=50 WINMAC_RAYS_MIN_SIZE=0" "2 0 4 1 1 3"
+new() { env -i PATH=/usr/bin:/bin $1 sh -c 'd() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }; . "$0/tools/macos/rays.sh" 2>/dev/null; echo "${WINMAC_REFLECT_NEW:--}"' "$root"; }
+[ "$(new "") $(new WINMAC_REFLECT_MOST=80) $(new "WINMAC_REFLECT_MOST=80 WINMAC_REFLECT_NEW=2")" = "- 1 2" ] || { echo "rays-quality.sh: a reflection cap does not reach new pixels" >&2; exit 1; }
 echo "rays-quality.sh passed"

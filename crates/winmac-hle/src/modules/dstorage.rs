@@ -2392,6 +2392,46 @@ static QUEUE_VTABLE: Methods<12> = Methods([
     missing::<11> as *const (),   // 0x58 (2020: queue info)
 ]);
 
+/// Mods written for x86-64 (ViceHook) put a jump over the first bytes of these objects' methods, which ARM64EC code
+/// cannot run (0xc000001d). This gives every slot a small x86-64 entry of its own that goes on to our method, so the
+/// jump lands there. Called before the mods load and before any title code runs, and only with mods.
+#[cfg(all(windows, target_arch = "arm64ec"))]
+pub fn let_mods_patch() -> bool {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
+    };
+    const STRIDE: usize = 32;
+    let slots: Vec<*const *const ()> = FACTORY_VTABLE.0.iter().chain(&QUEUE_VTABLE.0).map(std::ptr::from_ref).collect();
+    let size = slots.len() * STRIDE;
+    // SAFETY: a slab of our own, filled before it becomes code; the slots are our static tables, which nothing reads yet.
+    unsafe {
+        let slab = VirtualAlloc(std::ptr::null(), size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+        if slab.is_null() {
+            return false;
+        }
+        for (i, &slot) in slots.iter().enumerate() {
+            let mut entry = [0xCC_u8; STRIDE];
+            // mov rax, <our method>; jmp rax
+            entry[..2].copy_from_slice(&[0x48, 0xB8]);
+            entry[2..10].copy_from_slice(&(slot.read() as u64).to_le_bytes());
+            entry[10..12].copy_from_slice(&[0xFF, 0xE0]);
+            std::ptr::copy_nonoverlapping(entry.as_ptr(), slab.add(i * STRIDE), STRIDE);
+        }
+        let mut old = 0;
+        if VirtualProtect(slab.cast(), size, PAGE_EXECUTE_READ, &mut old) == 0 {
+            return false;
+        }
+        for (i, &slot) in slots.iter().enumerate() {
+            if VirtualProtect(slot.cast(), size_of::<usize>(), PAGE_READWRITE, &mut old) == 0 {
+                return false;
+            }
+            slot.cast_mut().write_volatile(slab.add(i * STRIDE).cast_const().cast());
+            VirtualProtect(slot.cast(), size_of::<usize>(), old, &mut old);
+        }
+    }
+    true
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "dstorage",
