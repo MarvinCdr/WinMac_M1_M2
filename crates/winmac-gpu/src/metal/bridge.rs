@@ -21,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 44;
+pub(crate) const ABI: u64 = 45;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +62,7 @@ pub(crate) enum Call {
     MemoryWritable = 31,
     ReleaseBatch = 32,
     Web = 33,
+    AliasNamed = 34,
 }
 
 /// Entry 33 (`web-stage.h`): one step of the web pages shown over the game.
@@ -424,6 +425,13 @@ pub(crate) struct ReleaseArgs {
 pub(crate) struct ReleaseBatchArgs {
     pub(crate) handles: u64,
     pub(crate) count: u64,
+}
+
+#[repr(C)]
+pub(crate) struct AliasNamedArgs {
+    pub(crate) pipeline: u64,
+    /// Set by the library: 0 where it has no room for another.
+    pub(crate) named: u64,
 }
 
 /// Set in `InitArgs::flags`: keep binary archives read-only.

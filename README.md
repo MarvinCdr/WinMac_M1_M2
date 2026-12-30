@@ -11,13 +11,13 @@
 
 > ## WinMac M1/M2 (this fork)
 >
-> **Updated to the latest version: [WinMac v0.1.21](https://github.com/sahib453/WinMac/releases/tag/v0.1.21), with our M1/M2 changes on top. Last change here: 29 Dec 2026.**
+> **Updated to the latest version: [WinMac v0.1.22](https://github.com/sahib453/WinMac/releases/tag/v0.1.22), with our M1/M2 changes on top. Last change here: 30 Dec 2026.**
 >
 > For Macs with an M1 or M2 of any kind (base, Pro, Max, Ultra; 16 GB and up). Tuned and measured on one machine, an **M2 Pro with 32 GB**; what we say about other models is an estimate unless a line says otherwise. These chips have no ray-tracing or mesh hardware, and most of our changes are about that. Our speed-ups, ray-tracing fixes and picture options are switches, **off until you turn them on**. A few fixes are always active, among them the texture memory handling of v0.1.14, kept because the newer one gave GPU faults on our M2 Pro.
 >
 > Earlier versions stay in the branches `m2pro-v0.1.20`, `m2pro-v0.1.19` and `m2pro-v0.1.18`.
 >
-> **On this page:** [Install](#install-this-fork) · [Update](#update-this-fork) · [What is new](#new-on-29-dec-2026) · [Online](#online) · [Mods](#mods) · [Recommended config](#recommended-config-about-20-30-real-fps) · [Ray tracing on M1/M2](#the-ray-tracing-problem-on-m1m2-and-the-fix-we-are-working-on)
+> **On this page:** [Install](#install-this-fork) · [Update](#update-this-fork) · [What is new](#new-on-30-dec-2026) · [Online](#online) · [Mods](#mods) · [Recommended config](#recommended-config-about-20-30-real-fps) · [Ray tracing on M1/M2](#the-ray-tracing-problem-on-m1m2-and-the-fix-we-are-working-on)
 >
 > ### Install this fork
 >
@@ -78,6 +78,13 @@
 > - **Ever pressed *Install the engine*?** Then the original engine is what starts, and nothing of this fork's engine runs. The update sets it aside by itself (`target/ready-built-…`, nothing is deleted).
 > - **When a new official WinMac comes out**, do not install it over this folder: it would replace the changes for M1 and M2. The app says so too. We merge it here first; then use *Update M1-M2*.
 > - To go back to the version of 28 Dec 2026: `git fetch origin 2b71f8c1a7024e189a91c92789de142141586a1b`, `git checkout FETCH_HEAD`, then `./setup.sh`, `tools/macos/setup-arm64.sh`, `sh tools/macos/fsr4/install.sh` if you use FSR 4, and `bash "Build Launcher.command"`. For v0.1.20, `git checkout m2pro-v0.1.20` in place of the first two.
+>
+> ### New on 30 Dec 2026
+>
+> - **WinMac v0.1.22** ([its notes](https://github.com/sahib453/WinMac/releases/tag/v0.1.22)). The first start prepares the shaders again, once. **Not measured in play on M1 or M2 yet.**
+> - **"Building Metal pipelines" stuck at about 8,000 left: fixed.** The version before crashed there every time, at the same shader, also on our M2 Pro (99 of 8,213). With this version the same stretch finishes: 8,213 of 8,213, no failures. Thanks to WinMac's #880. Press *Update M1-M2*, then prepare the pipelines again; what was already made is made once more. You do not have to prepare them: the game also makes them while you play, with some stutter at first.
+> - **Less processor work, on by default on every Mac** (from upstream; run by its author on an M5 Pro only): seven switches. If you see series of short stalls, turn off *Lighter hidden object check*, *Lighter character movement*, *Quicker start of path searches* and *Faster sound filters* in the app, and tell us (WinMac's #900).
+> - **Skip intro**: a new option in *Settings → While you play*, off by default.
 >
 > ### New on 29 Dec 2026
 >
@@ -396,7 +403,7 @@ Once setup finishes, open **Play** and choose how the game should run. One of th
    ```
 3. **Open WinMac.app** in the WinMac folder. Choose your own game’s `.exe` outside the repository, review the launch options and click **Play game**. If the executable is in a subfolder, select the main game folder under **Setup**. Skip to step 5 for the first start.
 
-   Already set up? Double-click **Build Launcher.command** in Finder to build or update the app by itself. Keep the app beside `setup.sh`. You can drag it to the Dock. It saves your choices locally, passes the game folder directly to Wine and leaves `winmac.toml` alone. **Default** follows the launch scripts and game settings. **All switches** explains every switch of the scripts and guides. **Log** shows recent output and a copyable command. Turn on the log under **Settings → While you play** to keep the full log in `bench-logs/`.
+   Already set up? Double-click **Build Launcher.command** in Finder to build or update the app by itself. Keep the app beside `setup.sh`. You can drag it to the Dock. It saves your choices locally, passes the game folder directly to Wine and leaves `winmac.toml` alone. **Default** follows the launch scripts and game settings. **All switches** explains every switch of the scripts and guides. **Log** shows recent output and a copyable command. Turn on the log under **Settings → Game** to keep the full log in `bench-logs/`.
 
    **For command-line play**, setup makes `winmac.toml` from `winmac.example.toml`: set `game_dir` in it to your game folder (outside this repository). `tools/macos/winmac.sh config` shows what was read.
    The patches WinMac places in the title's code (the streaming pager, mip streaming, the recording threads, the lookup guard and others) take their offsets from tables built in for the supported build; every patch compares the bytes it replaces first, so another build is left as it is. A **title profile** (a TOML file of those offsets, `crates/winmac-core/src/profile.rs`) takes their place where it has a section, You need none to play. Name one with `title_profile` in `winmac.toml` (or `WINMAC_TITLE_PROFILE`), or put it in `<data_dir>/profiles/`; the start-up line `title profile` says whether it was found and matches your executable, and each patch's line says `from the profile` or `built in`.
@@ -454,6 +461,7 @@ Everything below has a working default; change it only if your Mac or your taste
 | What | How | Default |
 |---|---|---|
 | **Settings menu over the game** | **F10** (fn+F10 on a Mac keyboard), or a pad's **View + Menu** together | on (`WINMAC_SETTINGS_MENU=0` turns it off) |
+| **Skip intro** | **WinMac.app → Settings → Game → Skip intro**, or `WINMAC_SKIP_INTRO=1` before launch | off |
 | **Ray-traced lighting** | `RAYS=compute` before the launcher: the title's own ray programs. No shader files are needed. See [Lighting modes](#lighting-modes) for every mode, its command and which to choose | off: the stand-in lighting |
 | **Aspect ratio** (native Metal) | **Settings → Aspect ratio** in WinMac.app. Select **Stretch to fill** or set `WINMAC_METAL_ASPECT_16_9=0` to use the whole screen. | Fit 16:9 with black bars where needed |
 | **Render quality** | **Settings → Render quality** or `WINMAC_UPSCALER_MODE=quality` for the game’s original render size | Balanced (58%) |
@@ -572,6 +580,8 @@ This tests water physics, not speckles or black squares. It applies to both Meta
 
 Set `WINMAC_VIDEO_ASPECT=1` to centre the startup videos in their original 16:9 shape. The bars are above and below on a 16:10 screen and on the sides on an ultrawide screen. The setting is off by default. Set it to `0` to restore the original stretch.
 
+The [Skip intro](docs/tuning.md#1-pick-a-launcher) option can also skip the opening movie. Tested on Apple family 10 (base M5) only.
+
 ### HUD flicker with HDR10 and frame generation
 
 **Applies to: Apple families 9 and 10 (M3, M4, M5), measured on M5 Pro and M3 Max only.** On the Metal 4 presenter the last HDR10 draw can already contain the HUD. When it moves with the background in generated frames, the HUD flickers. Fixed by default since 26 Dec 2026 (`WINMAC_METALFX_FG_SCENE`, on with HDR). It separates the scene before the HUD blend and checks fast road edges, shadows and windshield reflections against both rendered pictures. It needs extra GPU work and a coverage texture. `WINMAC_METALFX_FG_SCENE=0` goes back. See [tuning](docs/tuning.md#hdr10-with-a-separate-hud).
@@ -620,7 +630,7 @@ The title works out the sun's shadow for every other pixel and copies it to the 
 If you see new GPU errors, crashes at start, flickering or wrong colours, add these switches one group at a time (**WinMac.app:** under **All switches**; **command line:** in front of the launcher) and tell us which group fixed it:
 
 - Freezes of about 4 seconds with FSR 4 (#452): from v0.1.14 FSR 4 is encoded in line on the Metal 4 command queue, which removes the hand-off that stalled (measured on Apple family 10, M5 Pro: 40,499 frames without one; not yet confirmed on the 16 GB Mac it was reported on). If freezes come back, set `WINMAC_METAL4_CMD=0`. On v0.1.13 set `WINMAC_METAL4_CMD=0`, or choose MetalFX temporal.
-- Far trees and buildings blinking for a frame, which came back with these defaults (v0.1.13): fixed in v0.1.14, where indirect compute dispatches go through the clamp again (seen and checked on Apple family 10, M5 Pro, only). On v0.1.13 set `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=0`. The **M4 Max Series X RT** preset still sets it to 1.
+- Far trees and buildings blinking for a frame, which came back with these defaults (v0.1.13): fixed in v0.1.14, where indirect compute dispatches go through the clamp again (seen and checked on Apple family 10, M5 Pro, only). On v0.1.13 set `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=0`. After v0.1.21 Apple family 10 (M5, M6) runs them directly again in another way (`5`), which did not blink in play on an M5 Pro; if you see it, set `0`. The **M4 Max Series X RT** preset still sets it to 1.
 - Black or flickering surfaces after a cutscene or a new area (from 21 Dec 2026 render targets the title gave up are released, so memory no longer climbs across scenes; played on Apple family 10, M5 Pro, only): `WINMAC_METAL_TARGET_EVICT_ANY=0`.
 - Dark specks around tyres, under the bumper or where things touch the ground, with `RAYS=1`: set `WINMAC_CONES_SMOOTH=1`. Applies to: Apple family 10 (M5), measured on an M5 Pro only; untested on other chips.
 - Dark lines or black blocks around overhead wires, or wires drawn in front of things that should hide them (from 21 Dec 2026 power lines are drawn again at full resolution after the upscale, so they are no longer thin and broken; played on Apple family 10, M5 Pro, only): `WINMAC_WIRE_OVERLAY=0`.
@@ -718,6 +728,7 @@ On some Macs (reported on M3 Max and M4 Max), far trees, forests and buildings v
   ```
 
 - **v0.1.8 and older**, which do not have that switch: use `WINMAC_DRAIN_BEFORE=4fb41636` in the same place. It does the same thing.
+- **To try instead, without the wait for the GPU:** `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_MTL4_ALIAS_BEFORE=1` in the same place. Measured on one M3 and one M5 Max only ([what it does](docs/tuning.md)).
 
 What it costs: nothing measurable on an M3 Max (24.1 fps with it, 21 to 26 fps without). On a 24 GB M5 Pro with hardware rays, FSR 4 and frame generation at 1920x1080, it took the game from 25.1 fps to between 20.7 and 22.1 fps. If you do not see the blinking, leave it off.
 

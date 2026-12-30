@@ -262,6 +262,9 @@ struct CatalogueTests {
         old.extra = ["WINMAC_INPUT_PRIORITY": "1", "WINMAC_MEMORY_SAVER": "nonsense"]
         let now = try! LaunchProfile().restore(JSONEncoder().encode(old))
         precondition(now.values["WINMAC_INPUT_PRIORITY"] == "1" && now.extra.isEmpty && now.environment["WINMAC_INPUT_PRIORITY"] == "1" && now.values["WINMAC_MEMORY_SAVER"] == nil)
+        let skipIntro = "WINMAC_SKIP_INTRO"
+        precondition(SettingsTab.holding(skipIntro) == .game)
+        precondition(c[skipIntro]?.default == "0" && Settings().environment[skipIntro] == nil)
     }
 
     /// Settings from a menu or a field, saved, read back at the next start, and turned into the game's environment.
