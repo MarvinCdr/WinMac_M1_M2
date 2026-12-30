@@ -238,6 +238,9 @@ struct Change {
     id: u64,
     /// The first title level the handle holds once it is complete.
     first: u32,
+    /// The first level the title asked for: where a shifted range's bytes start
+    /// ([`Range::shifted`]), finer than `first` when [`Record::cap`] holds that back.
+    read_first: u32,
     /// The title levels it brings, `[from, to)`: those the handle did not
     /// hold before it (none for a drop).
     new: (u32, u32),
@@ -267,6 +270,8 @@ struct Record {
     /// `range.desc` as the views' descriptions are compared
     /// (`mipcard::desc_key`).
     key: [u32; 14],
+    /// The finest title level its textures may hold (`mipcard::cap_mip`; 0: every one).
+    cap: u32,
     /// The texture the handle shows (the registry's entry at the handle):
     /// its first title level, shape and texture. None before the first
     /// change is complete.
@@ -372,7 +377,9 @@ struct Check {
     key: [u32; 14],
     kind: Kind,
     shifted: bool,
+    /// [`Change::read_first`], and whether the change's own first level is a coarser one.
     first: u32,
+    capped: bool,
     new: (u32, u32),
     shape: Arc<Shape>,
     hosted: Arc<Hosted>,
@@ -497,8 +504,10 @@ fn record_in(slots: &mut [Slot], handle: u64) -> Result<&mut Record, usize> {
 
 /// Opens a change of `r` to the levels from `first` on, bringing `new`:
 /// with the store's texture of its name if it has one (no read), else a
-/// texture of its own.
-fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
+/// texture of its own. Levels finer than the record's cap are left out.
+fn open_change(store: &mut Store, r: &mut Record, read_first: u32, new: (u32, u32)) {
+    let first = read_first.max(r.cap);
+    let new = (new.0.max(r.cap), new.1.max(r.cap));
     let shape = mipcard::handle_shape(&r.key, first);
     let name = r.range.content.filter(|_| !r.range.cpu_read).map(|c| Name { path: c.path, index: c.index, first });
     let found = match (&shape, name) {
@@ -524,6 +533,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
     r.changes.push_back(Change {
         id,
         first,
+        read_first,
         new,
         shape,
         hosted,
@@ -545,6 +555,11 @@ fn levels_of(r: &Record) -> u32 {
 /// A handle for `range`, with a host texture of its levels being filled: the
 /// change is open until [`issued`]. Never 0.
 pub fn hand_out(range: &Range) -> u64 {
+    let cap = if range.cpu_read { 0 } else { mipcard::cap_mip(&range.desc, mipcard::max_tex_dim()) };
+    hand_out_capped(range, cap)
+}
+
+fn hand_out_capped(range: &Range, cap: u32) -> u64 {
     add(if range.kind == Kind::Whole { HANDED_WHOLE } else { HANDED_IN_PLACE }, 1);
     let key = mipcard::desc_key(&range.desc);
     if range.content.is_none() && !range.cpu_read {
@@ -554,11 +569,12 @@ pub fn hand_out(range: &Range) -> u64 {
     let mut record = Record {
         range: *range,
         key,
+        cap,
         shown: None,
         shown_name: None,
         shown_whole: false,
         shown_hashes: None,
-        target: range.first,
+        target: range.first.max(cap),
         changes: VecDeque::new(),
         next_change: 0,
         cpu_slices: BTreeMap::new(),
@@ -636,11 +652,12 @@ pub fn set_levels(handle: u64, first: u32) {
 
 /// Whether the front end makes the storage reads of the handle's open
 /// change: not for one whose texture was found in the store (but with
-/// [`kept_check`], which reads it to compare). A handle not known reads, as
-/// before ([`read_into`] counts it).
+/// [`kept_check`], which reads it to compare), nor for a growth to levels the
+/// record's cap holds back. A handle not known reads, as before
+/// ([`read_into`] counts it).
 pub fn wants_reads(handle: u64) -> bool {
     with_mips_read(|m| match m.map(|m| mip_record_ref(m, handle)) {
-        Some(Ok(r)) => kept_check() || !r.changes.back().is_some_and(|c| !c.issued && c.found),
+        Some(Ok(r)) => kept_check() || !r.changes.back().is_some_and(|c| !c.issued && (c.found || c.first > c.read_first && c.new.0 == c.new.1)),
         _ => true,
     })
 }
@@ -691,7 +708,8 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
                                 key,
                                 kind,
                                 shifted,
-                                first: c.first,
+                                first: c.read_first,
+                                capped: c.first > c.read_first,
                                 new: c.new,
                                 shape,
                                 hosted,
@@ -922,7 +940,7 @@ pub fn landed(into: Destination, ok: bool) {
     // The buffer, once all its bytes have landed, with what its change
     // needs for the detiling (or, a read for the check, the found texture).
     enum Work {
-        Change { id: u64, shape: Arc<Shape>, hosted: Arc<Hosted>, new: (u32, u32), cpu: bool, image: Image, origin: (Kind, bool) },
+        Change { id: u64, shape: Arc<Shape>, hosted: Arc<Hosted>, new: (u32, u32), capped: bool, cpu: bool, image: Image, origin: (Kind, bool) },
         Check(Box<Check>, Image),
     }
     type Image = Option<(Option<winmac_formats::texture::Layout>, u32)>;
@@ -984,8 +1002,8 @@ pub fn landed(into: Destination, ok: bool) {
         let origin = (r.range.kind, r.range.shifted);
         let c = r.changes.iter_mut().find(|c| c.id == id)?;
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
-            let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
+            let image = (r.range.shifted && c.read_first > 0).then(|| (shifted_layout(&r.key, c.read_first), c.read_first));
+            return Some((b, Work::Change { id, shape, hosted, new: c.new, capped: c.first > c.read_first, cpu, image, origin }));
         }
         // (Nothing to detile: the change goes on without it.)
         c.open -= 1;
@@ -1012,14 +1030,14 @@ pub fn landed(into: Destination, ok: bool) {
     let (id, d, shape, new, origin) = match work {
         Work::Check(check, image) => {
             let image = shifted_image(image);
-            let d = detile(&check.shape, &check.hosted, check.new, b.offset, bytes, false, image.as_ref(), DETILED_BYTES, true);
+            let d = detile(&check.shape, &check.hosted, check.new, check.capped, b.offset, bytes, false, image.as_ref(), DETILED_BYTES, true);
             // (Its upload is not queued: the found texture stays as it is.)
             compare(&check, handle, &d.hashes);
             return;
         }
-        Work::Change { id, shape, hosted, new, cpu, image, origin } => {
+        Work::Change { id, shape, hosted, new, capped, cpu, image, origin } => {
             let image = shifted_image(image);
-            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
+            let d = detile(&shape, &hosted, new, capped, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
             (id, d, shape, new, origin)
         }
     };
@@ -1171,12 +1189,14 @@ fn rows_of(layout: &winmac_formats::texture::Layout, level: u32) -> (u64, u64, u
 /// `image`: the layout the range's bytes are in and the title level its
 /// level 0 is, where that is not the texture's own ([`Range::shifted`]).
 /// The bytes detiled are counted in `count`. With `hashes`, each piece
-/// detiled is hashed ([`Detiled::hashes`]).
+/// detiled is hashed ([`Detiled::hashes`]). `capped`: levels finer than `new`
+/// were left out on purpose, so a buffer of those alone brings nothing.
 #[allow(clippy::too_many_arguments)]
 fn detile(
     shape: &Shape,
     hosted: &Arc<Hosted>,
     new: (u32, u32),
+    capped: bool,
     offset: u64,
     bytes: &[u8],
     cpu: bool,
@@ -1214,7 +1234,12 @@ fn detile(
         }
     }
     if pieces.is_empty() {
-        d.misplaced = true;
+        d.misplaced |= !capped || !(shift..new.0.min(layout.desc.mips + shift)).any(|level| {
+            (0..slices).any(|slice| {
+                let (a, b) = place(layout, level - shift, slice);
+                a < end && b > offset
+            })
+        });
         return d;
     }
     // Each piece's rows in the staging memory, from its start.
@@ -2499,10 +2524,89 @@ mod tests {
         let shape = mipcard::handle_shape(&desc(), 0).unwrap();
         let hosted = Hosted::for_handle(&shape).unwrap();
         let bytes = vec![0x5a; shape.layout().size as usize];
-        let d = detile(&shape, &hosted, (0, 1), 0, &bytes, true, None, DETILED_BYTES, false);
+        let d = detile(&shape, &hosted, (0, 1), false, 0, &bytes, true, None, DETILED_BYTES, false);
         assert_eq!(d.done, [(0, 0)]);
         assert_eq!(d.cpu, [(0, vec![0x5a; 64 * 64 * 8])]);
         assert!(d.upload.is_none());
+    }
+
+    /// Only block-compressed textures with levels are held back, and never under a block.
+    #[test]
+    fn the_cap_names_the_first_level_that_fits() {
+        let of = |dim: u32, w: u32, h: u32, levels: u32, format: u32| [dim, 0, 0, 0, w, 0, h, 1 | levels << 16, format, 1, 0, 0, 0, 0];
+        let cap = |d: [u32; 14], n| mipcard::cap_mip(&d, n);
+        assert_eq!([0, 256, 512, 1024, 2048].map(|n| cap(of(3, 2048, 2048, 12, 71), n)), [0, 3, 2, 1, 0]);
+        assert_eq!(cap(of(3, 512, 4096, 13, 71), 1024), 2, "the longer side counts");
+        assert_eq!(cap(of(3, 2048, 8, 12, 71), 512), 1, "2048x8 stops at 1024x4");
+        assert_eq!(cap(of(3, 2048, 2048, 1, 71), 512), 0, "one level");
+        assert_eq!(cap(of(3, 2048, 2048, 12, 28), 512), 0, "not compressed");
+        assert_eq!(cap(of(4, 2048, 2048, 12, 71), 512), 0, "a volume");
+    }
+
+    /// A capped handle holds no level finer than its cap, whatever the title asks; growths past it read nothing, and
+    /// the levels it does hold are the title's own bytes.
+    #[test]
+    fn a_capped_handle_leaves_the_finer_levels_out() {
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        take();
+        let size = mipcard::placed_layout(&desc()).unwrap().size;
+        let firsts = |ops: &[Op], h: u64| -> Vec<(u32, bool)> {
+            ops.iter()
+                .filter_map(|op| match op {
+                    Op::Shows { handle, first, hosted } if *handle == h => Some((*first, hosted.holds(1, 0) || !hosted.holds(2, 0))),
+                    _ => None,
+                })
+                .collect()
+        };
+        let handle = hand_out_capped(&range(Kind::InPlace, 0, size), 2);
+        assert!(wants_reads(handle));
+        let at = read_into(handle, 0, size) as usize;
+        issued(handle);
+        landed(destination(at, size as usize), true);
+        assert_eq!(firsts(&take(), handle), [(2, false)]);
+        // The title streams a level out and in under the cap: nothing to read, nothing shown anew.
+        for first in [1, 0] {
+            set_levels(handle, first);
+            assert!(!wants_reads(handle));
+            issued(handle);
+            assert!(firsts(&take(), handle).is_empty());
+        }
+        // Down to level 4 and back to 0: the levels from the cap on are read.
+        set_levels(handle, 4);
+        issued(handle);
+        assert_eq!(firsts(&take(), handle).len(), 1);
+        set_levels(handle, 0);
+        assert!(wants_reads(handle));
+        issued(handle);
+        take();
+        release(handle);
+        // A read of a level left out alone brings nothing and is no fault; one of a level it should hold is.
+        let layout = mipcard::placed_layout(&desc()).unwrap();
+        let shape = mipcard::handle_shape(&desc(), 2).unwrap();
+        let hosted = Hosted::for_handle(&shape).unwrap();
+        let (a, b) = place(&layout, 0, 0);
+        let bytes = vec![0; (b - a) as usize];
+        for (capped, misplaced) in [(true, false), (false, true)] {
+            let d = detile(&shape, &hosted, (2, 4), capped, a, &bytes, false, None, DETILED_BYTES, false);
+            assert!(d.done.is_empty() && d.upload.is_none());
+            assert_eq!(d.misplaced, misplaced);
+        }
+    }
+
+    /// A cube's whole range is the image shifted to the level the title asked for, not to the capped one: the same
+    /// bytes give the same levels with and without a cap.
+    #[test]
+    fn a_capped_shifted_range_is_read_from_where_its_bytes_start() {
+        let shape = |first| mipcard::handle_shape(&desc(), first).unwrap();
+        let image = (shifted_layout(&desc(), 1).unwrap(), 1);
+        let bytes: Vec<u8> = (0..image.0.size).map(|i| (i * 7 / 3) as u8).collect();
+        let hashes = |first: u32, capped| {
+            let shape = shape(first);
+            let hosted = Hosted::for_handle(&shape).unwrap();
+            detile(&shape, &hosted, (first, 9), capped, 0, &bytes, false, Some(&image), DETILED_BYTES, true).hashes
+        };
+        let full = hashes(1, false);
+        assert_eq!(hashes(3, true), full.into_iter().filter(|((level, _), _)| *level >= 3).collect::<Vec<_>>());
     }
 
     #[test]

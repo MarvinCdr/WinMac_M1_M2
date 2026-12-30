@@ -718,7 +718,7 @@ OBJC
     -Werror=unguarded-availability-new -iquote "$ROOT/tools/metal/frame-replay" -iquote "$ROOT/tools/metal/bridge" \
     -I"$ROOT" -x objective-c "$TMP/lifeline.m" "$ROOT/tools/metal/bridge/dualsense.m" -framework CoreAudio \
     -framework GameController -framework CoreHaptics -framework Metal -framework MetalFX -framework QuartzCore \
-    -framework Foundation -framework AppKit -o "$TMP/lifeline"
+    -framework Foundation -framework AppKit -framework WebKit -o "$TMP/lifeline"
 
 lifeline() { # name, mode, then the environment
     name=$1 mode=$2

@@ -64,6 +64,11 @@ terms for those parts (section 7): keep the author line above, in this
 NOTICE; do not misrepresent where the parts come from, and a changed version
 says that it was changed; the names above may not be used to advertise this
 program or to suggest that it comes from them.
+Also from it, by way of Winmac-Better (Xigasive), in crates/winmac-shader/src/emit/bitcode/opt/: first_lane.rs,
+join_reads.rs, lazy_mat_sink.rs, light_descalar.rs, loop_stop.rs, meet_together.rs, remat_cheap.rs, remat_ro.rs,
+tgsm_spill.rs and typed_fuse.rs (WinMac pull requests #742 and #785).
+After its tight.rs and tight-memory.h: how the memory in use is counted (crates/winmac-gpu/src/metal/governor.rs) and
+tools/metal/bridge/slot-room.h.
 
 Included third-party material
 -----------------------------
@@ -142,3 +147,16 @@ Silvex
 ------
 https://github.com/zidhuship/silvex (GPL-3.0-or-later), Copyright (C) 2026 Sidharth S and the WinMac contributors:
 apps/winmac/src/mixer_direct.rs (WINMAC_MIXER_DIRECT), from the source of its engine 1.3-20.
+
+Florida Driving Sim
+-------------------
+Florida Driving Sim v1.1.0 (GPL-3.0-or-later), Copyright (C) its contributors, itself after macbox-gdk and WinMac:
+the cap on streamed textures (crates/winmac-gpu/src/mips.rs, metal/mipcard.rs: WINMAC_METAL_MAX_TEX_DIM) and the
+choice of what a 16 GB Mac holds back (tools/macos/memory-saver.sh); which places of the title to guard
+(apps/winmac/src/title_guards.rs: WINMAC_TITLE_GUARDS), there after "Clancy".
+Rays only in rooms (crates/winmac-gpu/src/rays_indoors.rs, apps/winmac/src/camera_room.rs: WINMAC_RAYS_INDOORS): the idea
+and where the title keeps the camera's room.
+Online play (WINMAC_ONLINE): the host side of its mod interface and its pages over the game (apps/winmac/src/online,
+crates/winmac-gpu/src/web_stage.rs, crates/winmac-hle/src/mod_input.rs, crates/winmac-loader/src/guarded_call.rs,
+tools/metal/bridge/web-stage.h) and the launcher's page (tools/macos/launcher/Online.swift, OnlinePage.swift).
+FasterMP itself (sixm.dll, https://fastermp.app) is not part of WinMac: the launcher downloads it when the player asks.

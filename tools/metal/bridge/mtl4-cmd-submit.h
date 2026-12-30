@@ -64,6 +64,7 @@ static void mtl4_dispatch_clamp_batch(
 }
 
 #include "pass-scan.h"
+#include "slot-room.h"
 
 static MTL4RenderPassDescriptor *mtl4_new_render_pass_desc(
     const u64 *o, BOOL reopen_load, BOOL will_split) API_AVAILABLE(macos(26.0))
@@ -463,15 +464,16 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             pthread_mutex_unlock(&submit_lock);
             return 0;
         }
+        // Size per-slot TLAB buffer (256 KiB baseline + stream bytes, min 1 MiB).
+        size_t want_tlab = (size_t)(((tlab_bytes + (256ull << 10) + 262143ull) & ~262143ull));
+        if (want_tlab < (1u << 20)) want_tlab = (1u << 20);
+        slot_room(slot, want_tlab);
         id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)mtl4_alloc[slot];
         id<MTL4CommandBuffer> cb4 = (id<MTL4CommandBuffer>)mtl4_cb[slot];
         [alloc reset];
         [cb4 beginCommandBufferWithAllocator:alloc];
         int cb_open = 1, mid_committed = 0;
 
-        // Size per-slot TLAB buffer (256 KiB baseline + stream bytes, min 1 MiB).
-        size_t want_tlab = (size_t)(((tlab_bytes + (256ull << 10) + 262143ull) & ~262143ull));
-        if (want_tlab < (1u << 20)) want_tlab = (1u << 20);
         if (!mtl4_tlab_buf[slot] || mtl4_tlab_cap[slot] < want_tlab) {
             if (mtl4_tlab_buf[slot]) unresident(mtl4_tlab_buf[slot]);
             id<MTLBuffer> tb = [device newBufferWithLength:want_tlab
@@ -494,6 +496,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         struct gt_rec gt_rec[GT_MAX];
         int gt_n = 0;
         struct gt_rec *gt_cur = NULL;
+        int gt_in_split = 0; // the open encoder is what WINMAC_METAL_GPU_SPLIT cut off the one before
         struct gw_list *gw_asks = NULL;
         uint32_t gt_pre[3] = { 0, 0, 0 };
         u64 gt_pre_bytes = 0;
@@ -624,6 +627,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             [cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)gt4_heap atIndex:(NSUInteger)(2 * gt_n + 1)]; \
             gt_n++; gt_cur = NULL; \
         } \
+        gt_in_split = 0; \
         ce4_stages_dirty = 0; ce4_bar_disp = 0; ce4_bar_blit = 0; ce4_bar_accel = 0; \
         ce4_vis_disp = 0; ce4_vis_blit = 0; ce4_vis_accel = 0; \
         compute_dirty = 0; compute_wrote_since_enc = 0; ind_c_saw_barrier = 0; \
@@ -773,7 +777,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
     M4_BLIT_RESET(); \
 } while (0)
 #define M4_GT_OWN(tag) do { \
-    if (gt_split && ce4 && gt_cur && gt_cur->calls > 0 && gt_cur->last_pipe != (tag)) { M4_END_CE4(); } \
+    if (ce4 && gt_cur && gt_cur->calls > 0 && gt_cur->last_pipe != (tag) \
+        && (gt_split || gt_in_split || (gt_split_at && gt_cur->pipe == gt_split_at))) { M4_END_CE4(); gt_in_split = 1; } \
 } while (0)
 #define M4_GT_OWNED(tag) do { \
     if (gt_cur && ce4) { \
@@ -863,6 +868,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
     } \
     slot = (int)(mtl4_ring_idx++ & (MTL4_CMD_RING - 1)); \
     if (!mtl4_wait_sem(mtl4_sem[slot], "mid_cb")) { ok = 0; break; } \
+    slot_room(slot, want_tlab); \
     alloc = (id<MTL4CommandAllocator>)mtl4_alloc[slot]; \
     cb4 = (id<MTL4CommandBuffer>)mtl4_cb[slot]; \
     [alloc reset]; \
@@ -2729,13 +2735,13 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 if (store_depth) ap = cached_gather;
                 if (use_depth) ap = cached_raise;
                 if (hold_cached) ap = hold_cached;
-                static const MTLSize tgs[8] = {
-                    {8, 4, 1}, {1, 1, 1}, {8, 4, 1}, {8, 2, 1}, {8, 8, 1}, {8, 8, 2}, {8, 8, 1}, {8, 8, 1}
+                static const MTLSize tgs[9] = {
+                    {8, 4, 1}, {1, 1, 1}, {8, 4, 1}, {8, 2, 1}, {8, 8, 1}, {8, 8, 2}, {8, 8, 1}, {8, 8, 1}, {1, 1, 1}
                 };
                 MTLSize groups = MTLSizeMake((NSUInteger)o[4], (NSUInteger)o[5], (NSUInteger)o[6]);
                 MTLSize threads = tgs[o[0]];
                 // Exactly one SIMD group reduces all cells. Only lane zero updates history.
-                if (o[0] == 1 && ambient_simd_mean) {
+                if ((o[0] == 1 && ambient_simd_mean) || o[0] == 8) {
                     threads.width = ap.threadExecutionWidth;
                 } else if (o[0] == 3 && ambient_bh_enabled && o[4] == 20 && o[5] == 45 && o[6] == 1 && ap.maxTotalThreadsPerThreadgroup >= 64) {
                     // 8x8 threadgroups (two 8x4 spatial SIMD groups) maximize simd_any() coherence for Barnes-Hut.

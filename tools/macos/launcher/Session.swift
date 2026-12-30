@@ -156,7 +156,7 @@ final class Session: ObservableObject {
     func startBenchmark(scene: URL, name: String) {
         guard !running else { return }
         if let issue = settings.problem(root: root) { error = issue; return }
-        if needsSetup { error = "Missing components. See Setup for what is left to do."; return }
+        if needsSetup { error = "Missing components. See M1-M2 in the sidebar for what is left to do."; return }
         // Apple's Python comes with the command line tools; without them this path only offers to install them.
         let tools = Process()
         tools.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
@@ -232,11 +232,14 @@ final class Session: ObservableObject {
         if temporary, !running, let log { try? fm.removeItem(at: log) }
     }
 
-    func start(prepareRecent: Bool = false, prewarmMode: String? = nil) {
+    /// `online` is what Online.prepare gave, for a session of its own beside the settings.
+    func start(prepareRecent: Bool = false, prewarmMode: String? = nil, online: [String: String] = [:]) {
         guard !running else { return }
         if let issue = settings.problem(root: root) { error = issue; return }
-        if needsSetup { error = "Missing components. See Setup for what is left to do."; return }
-        run(settings.process(root: root, prepareRecent: prepareRecent, prewarmMode: prewarmMode), setup: false)
+        if needsSetup { error = "Missing components. See M1-M2 in the sidebar for what is left to do."; return }
+        let process = settings.process(root: root, prepareRecent: prepareRecent, prewarmMode: prewarmMode)
+        process.environment?.merge(online) { _, new in new }
+        run(process, setup: false)
     }
 
     func setup() {

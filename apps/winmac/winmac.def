@@ -4,3 +4,4 @@ EXPORTS
     winmac_overlay_create_texture
     winmac_overlay_destroy_texture
     winmac_overlay_submit
+    larp_host_deferred_unload_v1

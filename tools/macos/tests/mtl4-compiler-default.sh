@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/../../.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-cp tools/macos/play-main-mac.sh "$dir/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh "$dir/"
 mkdir "$dir/bin"
 cat > "$dir/winmac.sh" <<'STUB'
 #!/bin/sh

@@ -387,6 +387,7 @@ mod image {
         };
         let seat = SEAT.lock().unwrap_or_else(|e| e.into_inner()).update(seat, now_us());
         WHEEL_OPEN.store(wheel, Ordering::Relaxed);
+        winmac_gpu::rays_indoors::set_seated(seat.is_some());
         if DRIVING.swap(seat.is_some(), Ordering::Relaxed) != seat.is_some() {
             tracing::info!(
                 driving = seat.is_some(),

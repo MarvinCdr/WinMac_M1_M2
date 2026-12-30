@@ -44,7 +44,7 @@ esac
 
 # 4. Failing play-main-mac.sh launch (mimicking an early Wine failure): banner is line 1 on stderr,
 #    before selected lighting and before the Wine error, and stdout stays empty.
-cp "$root/tools/macos/play-main-mac.sh" "$rel/tools/macos/"
+cp "$root/tools/macos/play-main-mac.sh" "$root/tools/macos/memory-saver.sh" "$root/tools/macos/light-shaders.sh" "$rel/tools/macos/"
 cat >"$rel/tools/macos/winmac.sh" <<'STUB'
 #!/bin/sh
 echo "wine: could not load ntdll.so" >&2

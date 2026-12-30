@@ -1077,7 +1077,22 @@ impl Hub {
             .collect();
         crate::settings::raw_keys(&raw);
         // While the panel takes the input the title gets pads at rest and no keys.
-        let taken = panel(menu_actions(&pads, &keys));
+        let mut taken = panel(menu_actions(&pads, &keys));
+        // Online (Mod API v4) reads the host's own keys and pad, and may hold them away from the title.
+        if crate::mod_input::watching() {
+            crate::mod_input::observe_keys(raw.iter().copied());
+            crate::mod_input::observe_pad(pads[0].map(|p| crate::mod_input::PadSnapshot {
+                connected: true,
+                buttons: p.buttons,
+                left_trigger: p.left_trigger,
+                right_trigger: p.right_trigger,
+                left_x: p.left_x,
+                left_y: p.left_y,
+                right_x: p.right_x,
+                right_y: p.right_y,
+            }));
+            taken |= crate::mod_input::captured() || winmac_gpu::web_stage::takes_keyboard();
+        }
         if !taken {
             // F11 (VK_F11 = 0x7A) toggles the Metal Performance Advisor panel.
             static F11_HELD: AtomicBool = AtomicBool::new(false);
@@ -2511,6 +2526,31 @@ mod host {
 
     const POLL_INTERVAL: Duration = Duration::from_millis(4);
 
+    /// `GetAsyncKeyState` through this program's import: Kerosene patches it to keep its open menu's keys from the
+    /// title. In Online as user32 has it: FasterMP patches the import while it holds the input, and would hide its own
+    /// keys from [`crate::mod_input`].
+    ///
+    /// # Safety
+    /// A plain query.
+    unsafe fn async_key_state(vk: i32) -> i16 {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        type Query = unsafe extern "system" fn(i32) -> i16;
+        static REAL: OnceLock<Query> = OnceLock::new();
+        if !crate::mod_input::watching() {
+            // SAFETY: a plain query.
+            return unsafe { GetAsyncKeyState(vk) };
+        }
+        let query = *REAL.get_or_init(|| {
+            // SAFETY: an export of a loaded system DLL, with its documented signature.
+            unsafe {
+                GetProcAddress(GetModuleHandleW(windows_sys::core::w!("user32.dll")), c"GetAsyncKeyState".as_ptr().cast())
+                    .map_or(GetAsyncKeyState as Query, |f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Query>(f))
+            }
+        });
+        // SAFETY: as above.
+        unsafe { query(vk) }
+    }
+
     /// `WINMAC_XINPUT_ASYNC=1` (off by default): poll XInput controllers and
     /// dispatch rumble on background threads so Wine HID stalls do not block
     /// the title thread.
@@ -2933,7 +2973,7 @@ mod host {
             let cy = tl.y + (br.y - tl.y) / 2;
 
             // SAFETY: plain key-state queries.
-            let key_down = |vk: i32| unsafe { GetAsyncKeyState(vk) } < 0;
+            let key_down = |vk: i32| unsafe { async_key_state(vk) } < 0;
             let toggle_now = key_down(if xbox_layout() { 0x77 } else { 0x75 }); // F8 or F6
             let esc = key_down(0x1B); // VK_ESCAPE
 
@@ -3123,7 +3163,7 @@ mod host {
                 held = (0x08..=0xFE_u8)
                     .filter(|vk| !(0x10..=0x12).contains(vk) && !down.contains(vk))
                     // SAFETY: plain queries.
-                    .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
+                    .filter(|&vk| unsafe { async_key_state(i32::from(vk)) } < 0)
                     .collect();
             }
             self.refocus.filter(focused, &mut held);

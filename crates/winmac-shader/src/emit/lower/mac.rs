@@ -269,6 +269,8 @@ pub(crate) struct Mac {
     /// A traced ray needs finite components and a direction that is not
     /// zero (`emit::Options::ray_strict`).
     pub ray_strict: bool,
+    /// Bit-exact ray-query lowering optimisations (`emit::Options::ray_query_opt`).
+    pub ray_query_opt: bool,
     /// NaN tests on the bits (`emit::Options::nan_bits`, [`Lower::is_nan`]).
     pub nan_bits: bool,
     /// `v_rcp_f32` as a division the host may take its own reciprocal for

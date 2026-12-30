@@ -449,12 +449,22 @@ fn make_stand_in(
 /// Destroys a stand-in (posted when the title's window goes).
 const DESTROY_STAND_IN: u32 = wm::WM_APP + 0x7649;
 
+/// Typed text for Online's chat and prompts ([`crate::mod_input`]).
+fn note_typed(message: u32, wparam: WPARAM) {
+    if message == wm::WM_CHAR && crate::mod_input::text_wanted() {
+        // SAFETY: a plain query of this thread's keys.
+        let ctrl = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) } < 0;
+        crate::mod_input::note_wm_char(wparam as u16, ctrl);
+    }
+}
+
 extern "system" fn stand_in_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    note_typed(message, wparam);
     match message {
         // A user close (close button, Alt+F4, window or taskbar menu).
         wm::WM_CLOSE => {
@@ -525,6 +535,7 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    note_typed(message, wparam);
     // A user close (close button, Alt+F4, window or taskbar menu); a
     // console title never sees one, nor a WM_CLOSE from it.
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {

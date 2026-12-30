@@ -20,7 +20,7 @@ struct CatalogueTests {
         var rays = Settings()
         rays.choose(rays: .full)
         precondition(rays.rayMode == .full && rays.environment["WINMAC_MTL4_RT_M3"] == "2")
-        for key in SettingsTab.rayFix { precondition(rays.values[key] != nil, "complete rays leaves out \(key)") }
+        for key in SettingsTab.rayFix.subtracting(["WINMAC_RAYS_INDOORS"]) { precondition(rays.values[key] != nil, "complete rays leaves out \(key)") }
         rays.choose(rays: .enhanced)
         precondition(rays.rayMode == .enhanced && rays.environment["WINMAC_RAYS_QUALITY"] == "75" && rays.environment["WINMAC_MTL4_RT_M3"] == "2")
         rays.choose(rayQuality: 5)
@@ -225,6 +225,43 @@ struct CatalogueTests {
         precondition(shown.count == Set(shown).count, "an option is on two tabs")
         precondition(Set(shown) == Set(allOptions.map(\.id)), "missing: \(Set(allOptions.map(\.id)).symmetricDifference(shown))")
         precondition(SettingsTab.holding("WINMAC_DRAW_SCALE") == .world && SettingsTab.holding("WINMAC_KEYMAP") == nil)
+        // Each option of our own tabs says which Mac it is for, with a value it offers; no other option does.
+        precondition(Set(SettingsTab.winmac + SettingsTab.ours) == Set(SettingsTab.allCases))
+        let ours = SettingsTab.ours.flatMap(\.options)
+        precondition(Set(ours.map(\.id)) == Set(Advice.all.keys), "\(Set(ours.map(\.id)).symmetricDifference(Advice.all.keys))")
+        for option in ours {
+            let advice = Advice.all[option.id]!
+            precondition(SettingsTab.headings[option.id] != nil && !advice.why.isEmpty, option.id)
+            precondition(advice.value == nil || option.choices.contains { $0.0 == advice.value }, "\(option.id): advises a value it does not offer")
+        }
+        let saver = Advice.all["WINMAC_MEMORY_SAVER"]!, light = Advice.all["WINMAC_MTL4_RT_M3"]!
+        precondition(saver.verdict(family: 8, ram: 16) == .maybe && saver.verdict(family: 8, ram: 32) == .useless)
+        precondition(light.verdict(family: 8, ram: 32) == .yes && light.verdict(family: 7, ram: 16) == .no && light.verdict(family: 10, ram: 16) == .useless)
+        // What goes together: known options with values they offer, never against each other, and each switch does what it says.
+        precondition(Set(Pairing.all.map(\.id)).count == Pairing.all.count)
+        for pair in Pairing.all {
+            let when = allOptions.first { $0.id == pair.when }!, other = allOptions.first { $0.id == pair.other }
+            precondition(other != nil || c[pair.other] != nil, pair.other)
+            precondition(pair.values.allSatisfy { v in when.choices.contains { $0.0 == v } }, pair.id)
+            if let better = pair.better { precondition(other!.choices.contains { $0.0 == better }, pair.id) }
+            precondition(!Pairing.all.contains { $0.when == pair.other && $0.other == pair.when && ($0.better == nil) != (pair.better == nil) }, "\(pair.id) goes both ways")
+            var s = Settings()
+            s.choose(pair.when, pair.values.first ?? when.choices.first { $0.0 != "0" }!.0)
+            precondition(s.pairings(pair.when, family: 8, ram: 32).contains { $0.id == pair.id } || Advice.all[pair.other]?.verdict(family: 8, ram: 32) == .no || Advice.all[pair.other]?.verdict(family: 8, ram: 32) == .useless, pair.id)
+            for on in [true, false] {
+                s.turn(pair, on: on)
+                precondition(s.follows(pair) == (on == (pair.better != nil && pair.better != "0")), "\(pair.id) \(on)")
+            }
+        }
+        var alone = Settings()
+        precondition(alone.pairings("WINMAC_METAL_MESH_PULL", family: 8, ram: 32).isEmpty, "suggests with the option off")
+        alone.choose("RAYS", "1")
+        precondition(alone.pairings("RAYS", family: 8, ram: 32).count == 1 && alone.pairings("RAYS", family: 7, ram: 16).isEmpty && alone.pairings("RAYS", family: 10, ram: 32).isEmpty)
+        // What was an extra switch before it became an option keeps its value.
+        var old = Settings()
+        old.extra = ["WINMAC_INPUT_PRIORITY": "1", "WINMAC_MEMORY_SAVER": "nonsense"]
+        let now = try! LaunchProfile().restore(JSONEncoder().encode(old))
+        precondition(now.values["WINMAC_INPUT_PRIORITY"] == "1" && now.extra.isEmpty && now.environment["WINMAC_INPUT_PRIORITY"] == "1" && now.values["WINMAC_MEMORY_SAVER"] == nil)
     }
 
     /// Settings from a menu or a field, saved, read back at the next start, and turned into the game's environment.

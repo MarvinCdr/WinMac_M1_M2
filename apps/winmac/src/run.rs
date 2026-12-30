@@ -857,6 +857,9 @@ pub fn run(
     unsafe {
         crate::slot_lock::install(image.base(), image.info().size_of_image as usize);
         crate::rain_volume::install(image.base(), image.info().size_of_image as usize);
+        // `WINMAC_TITLE_GUARDS=1`: three more of its faults.
+        crate::title_guards::install(image.base(), image.info().size_of_image as usize);
+        crate::camera_room::install(image.base(), image.info().size_of_image as usize);
     }
     // Opt-in: less contention on the title's lock, job queue and frame allocator (`WINMAC_SPIN_FIXES=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
@@ -1002,7 +1005,11 @@ pub fn run(
             println!("parachute guard not applied (unexpected build or bytes)");
         }
     }
-    crate::mods::load_mods(image.base());
+    crate::mods::load_mods(&crate::mods::Title {
+        base: image.base(),
+        size: image.info().size_of_image as usize,
+        data_dir: &cfg.data_dir,
+    });
     winmac_loader::report_crashes();
     winmac_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     winmac_hle::runtime::use_console_timers();
@@ -1033,6 +1040,7 @@ pub fn run(
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
     let joined = main.join();
     winmac_hle::modules::gameinput::stop_dualsense();
+    crate::online::shutdown();
     let code = joined
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");

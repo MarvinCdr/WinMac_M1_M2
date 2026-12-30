@@ -9,7 +9,7 @@ mkdir -p "$root/tools/macos" \
          "$root/target/metal-arm64/aarch64-windows" \
          "$root/target/metal-arm64/aarch64-unix" \
          "$root/arm64-path"
-cp tools/macos/play-main-mac.sh tools/macos/repro-native.sh "$root/tools/macos/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh tools/macos/repro-native.sh "$root/tools/macos/"
 : > "$root/target/metal-arm64/aarch64-windows/winmac_metal.dll"
 : > "$root/target/metal-arm64/aarch64-unix/winmac_metal.so"
 cat > "$root/arm64-path/wine" <<'FAKE'

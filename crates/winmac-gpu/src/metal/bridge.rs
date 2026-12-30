@@ -21,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 43;
+pub(crate) const ABI: u64 = 44;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -61,7 +61,34 @@ pub(crate) enum Call {
     HdrDisplay = 30,
     MemoryWritable = 31,
     ReleaseBatch = 32,
+    Web = 33,
 }
+
+/// Entry 33 (`web-stage.h`): one step of the web pages shown over the game.
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct WebArgs {
+    pub(crate) action: u64,
+    pub(crate) ptr: u64,
+    pub(crate) len: u64,
+    pub(crate) ptr2: u64,
+    pub(crate) len2: u64,
+    pub(crate) flags: u64,
+    pub(crate) out_len: u64,
+    pub(crate) ok: u64,
+}
+
+pub(crate) const WEB_SET_VISIBLE: u64 = 3;
+pub(crate) const WEB_EVAL_JS: u64 = 5;
+pub(crate) const WEB_POLL_MESSAGE: u64 = 6;
+pub(crate) const WEB_DESTROY: u64 = 7;
+pub(crate) const WEB_SITE_BEGIN: u64 = 8;
+pub(crate) const WEB_SITE_PUT_FILE: u64 = 9;
+pub(crate) const WEB_SITE_REMOVE: u64 = 10;
+pub(crate) const WEB_STAGE_START: u64 = 11;
+pub(crate) const WEB_SET_FOCUS: u64 = 12;
+pub(crate) const WEB_FOCUS_CURSOR: u64 = 1;
+pub(crate) const WEB_FOCUS_KEYBOARD: u64 = 2;
 
 /// Entry 26 (`archive_stats`): binary archive and Metal 4 / Metal 3 compiler summary.
 #[repr(C)]
@@ -419,6 +446,9 @@ pub(crate) const WARM_IR_COMPUTE: u64 = 1 << 35;
 /// Set in `Call::Pipeline`'s `kind`: converted with bounds checks where `WINMAC_METAL_BOUNDS` leaves them out
 /// (tools/metal/bridge/kept-bounds.h). A library built before refuses the kind.
 pub(crate) const KEEP_BOUNDS: u64 = 1 << 36;
+/// `Call::Pipeline`'s whole `kind`: nothing is made; the encoders that begin with the pipeline `handle` are timed
+/// program by program (`WINMAC_METAL_GPU_SPLIT`, a diagnostic).
+pub(crate) const GPU_SPLIT_AT: u64 = 1 << 37;
 
 #[repr(C)]
 pub(crate) struct PipelineArgs {

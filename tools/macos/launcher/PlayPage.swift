@@ -61,7 +61,7 @@ struct PlayPage: View {
 
     private func play() {
         if s.running { open(.log) }
-        else if s.needsSetup { open(.setup) }
+        else if s.needsSetup { open(.m1m2) }
         else if s.settings.exe.isEmpty { s.choose("exe") }
         else if let issue = s.settings.problem(root: root) { s.error = issue }
         else if wantsHDR { hdrAdvice = true }

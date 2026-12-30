@@ -3,6 +3,8 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+#[cfg(windows)]
+mod camera_room;
 mod camera_turn;
 mod census;
 // The main characters' network in two GPU jobs (`WINMAC_CHARACTER_GRAPH`).
@@ -26,6 +28,7 @@ mod inspect;
 mod instance_table;
 mod job_batches;
 mod mods;
+mod online;
 // The title's mip streaming replaced whole (`WINMAC_MIPS_ON_CARD`).
 #[cfg(windows)]
 mod mips;
@@ -54,6 +57,7 @@ mod subrender;
 mod tables;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod title_code;
+mod title_guards;
 #[cfg(any(windows, target_os = "macos"))]
 mod translate;
 mod spin_fixes;

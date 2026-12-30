@@ -1228,6 +1228,8 @@ impl Recording {
                 let value = match value {
                     // `WINMAC_REFLECT_NEW`
                     Some(v) if compute && u.index == crate::reflect_new::WORD => Some(crate::reflect_new::constant(&shader.hash, v)),
+                    // `WINMAC_RAYS_INDOORS`
+                    Some(v) if compute && u.index == crate::rays_indoors::CELLS_WORD => Some(crate::rays_indoors::cells(&shader.hash, v)),
                     v => v,
                 };
                 if let Some(v) = values.get_mut(u.index as usize) {
@@ -2298,6 +2300,10 @@ impl Recording {
             return;
         }
         let Some(mode) = crate::alpha_light::mode() else { return };
+        // Where WINMAC_RAYS_INDOORS's rays run they bring this light themselves.
+        if crate::rays_indoors::asked() && !crate::rays_indoors::rays_off() {
+            return;
+        }
         let Some((shader, _)) = p.stages.first() else { return };
         let Some(translated) = shader.translated() else { return };
         let (slot, offset) = crate::alpha_light::VOLUME;

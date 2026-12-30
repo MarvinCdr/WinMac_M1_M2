@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../../.."
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/tools/macos"
-cp tools/macos/play-main-mac.sh "$root/tools/macos/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh "$root/tools/macos/"
 cat > "$root/tools/macos/winmac.sh" <<'STUB'
 #!/bin/sh
 printf '%s\n' "${WINMAC_METAL_BUF_HEAP_MB-unset}${SHOW_ALIAS:+ ${WINMAC_MTL4_ALIAS_VISIBILITY-unset}}"

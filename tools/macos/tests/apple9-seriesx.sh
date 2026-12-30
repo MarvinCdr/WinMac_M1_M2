@@ -43,7 +43,7 @@ test "$out" = 'series-x 2560x1440 1 metalfx balanced 1 _ _ _ _ 0 _ 0 1 test.exe 
 # End-to-end check with real play-main-mac.sh and stub sw_vers / winmac.sh:
 # verifies macOS 26 (#484) keeps MTL4_COMPILER=0, DIRECT_INDIRECT_COMPUTE=0,
 # empty BARRIER_AFTER_PIPES falls back to SERIAL_COMPUTE=direct, and F10 FG is not forced explicit.
-cp tools/macos/play-main-mac.sh "$root/tools/macos/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh "$root/tools/macos/"
 cat > "$root/tools/macos/winmac.sh" <<'END'
 #!/bin/sh
 printf '%s %s %s %s %s %s %s\n' \

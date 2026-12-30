@@ -48,6 +48,8 @@ private struct Boost: Identifiable {
               keys: ["WINMAC_INPUT_PRIORITY": "1"]),
         Boost(id: "Freeze guard", icon: "snowflake", text: "A frame goes to the screen only once it is drawn. For a picture that stops about 4 seconds at a time.",
               keys: ["WINMAC_MTL4_PRESENT_WHEN_DONE": "1"]),
+        Boost(id: "Lighter shaders", icon: "scissors", text: "Leaves less work in the game’s shaders, meant to keep the picture. New: not measured in play yet. The next start prepares the shaders again, which takes some minutes.",
+              keys: ["WINMAC_LIGHT_SHADERS": "1"]),
     ]
 }
 
@@ -56,6 +58,8 @@ struct M1M2Page: View {
     @ObservedObject var s: Session
     @ObservedObject var updater: Updater
     let open: (Page) -> Void
+    /// Opens Settings at an option.
+    let show: (String) -> Void
     @State private var needs: Needs?
     /// The part to install after a yes: "" is all that is missing.
     @State private var asked: String?
@@ -68,6 +72,7 @@ struct M1M2Page: View {
     private var arm64: Bool { s.arm64Installed || major < 27 }
     private var fsr: Bool { s.fsrInstalled || major < 26 }
     private var ready: Bool { base && arm64 && fsr }
+    private var gameProblem: String? { s.settings.exe.isEmpty ? "None selected" : s.settings.problem(root: root) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -78,8 +83,12 @@ struct M1M2Page: View {
                 part("Native ARM64 Wine", "bolt", s.arm64Installed, major < 27 ? "Needs macOS 27. On this Mac WinMac plays with Rosetta 2." : "Runs without Rosetta 2. About 20 minutes and 20 GB. It needs Apple’s Metal Shader Converter.", major < 27 ? nil : "arm64")
                 part("FSR 4", "sparkles", s.fsrInstalled, major < 26 ? "Needs macOS 26. MetalFX upscales on this Mac." : "The sharper upscaler. A 31 MB download, then about a minute.", major < 26 ? nil : "fsr")
             }
+            title("Your game", "WinMac has no game files. Choose your own copy, in a folder outside this one.")
+            game
             title("Improvements", "Used the next time you play.")
-            LazyVGrid(columns: columns, spacing: 14) { ForEach(Boost.all) { boost($0) } }
+            LazyVGrid(columns: columns, spacing: 14) { ForEach(Boost.all) { boost($0) }; memory }
+            title("Settings for M1 and M2", "The second row of tabs in Settings. Each option says which chip and how much memory it is for.")
+            LazyVGrid(columns: columns, spacing: 14) { ForEach(SettingsTab.ours) { link($0) } }
             title("What this Mac needs first", "Set up this Mac gets these too: it installs what it can, opens Apple’s page for the rest and waits until it is there.")
             required
         }
@@ -107,10 +116,11 @@ struct M1M2Page: View {
             Image(systemName: "cpu").font(.system(size: 46, weight: .light)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text("WinMac M1-M2").font(.system(size: 28, weight: .bold))
-                Text(s.forking != nil ? step ?? "Working. Log shows how far it is." : updater.available ? "A newer version is out. Only what changed is built again." : ready ? "Everything is installed on this \(MacHardware.chipName)." : "Some parts are not installed on this \(MacHardware.chipName) yet.").font(.title3)
+                Text(s.forking != nil ? step ?? "Working. Log shows how far it is." : updater.available ? "A newer version is out. Only what changed is built again." : ready ? gameProblem == nil ? "Everything is ready on this \(MacHardware.chipName)." : "Everything is installed. Choose your game." : "Some parts are not installed on this \(MacHardware.chipName) yet.").font(.title3)
                 HStack(spacing: 10) {
                     if s.settingUp { pill("View the log") { open(.log) } }
                     else if !ready || updater.available { pill(ready ? "Update what changed" : "Set up this Mac") { asked = "" }.disabled(s.running || s.profile.isolated) }
+                    if base && !s.running { if gameProblem == nil { pill("Go to Play") { open(.play) } } else { pill("Choose your game") { s.choose("exe") } } }
                     if ready && !updater.available { pill(updater.checking ? "Checking…" : "Look for updates") { updater.check(manual: true) }.disabled(s.running || updater.checking || s.profile.isolated) }
                     Link("WinMac_M1_M2 on GitHub ↗", destination: URL(string: "https://github.com/MarvinCdr/WinMac_M1_M2")!).underline().padding(.leading, 6)
                 }.padding(.top, 8)
@@ -160,12 +170,65 @@ struct M1M2Page: View {
         }
     }
 
+    private var game: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: gameProblem == nil ? "checkmark.seal.fill" : "circle.dashed").foregroundStyle(gameProblem == nil ? AnyShapeStyle(ember) : AnyShapeStyle(.secondary))
+                    .accessibilityLabel(gameProblem == nil ? "Ready" : "Missing")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Game executable")
+                    Text(s.settings.exe.isEmpty ? "None selected" : s.settings.exe).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(s.settings.exe)
+                    if let gameProblem, !s.settings.exe.isEmpty { Text(gameProblem).font(.callout).foregroundStyle(warning).wraps() }
+                }
+                Spacer(minLength: 8)
+                Button("Choose…") { s.choose("exe") }.disabled(s.running)
+            }
+            if s.arm64Installed {
+                Divider()
+                Toggle(isOn: Binding(get: { s.settings.wineArm64 }, set: { s.settings.values[wineRuntime.id] = $0 ? s.arm64CrossArch ? "arm64-crossarch" : "arm64-fex" : nil })) {
+                    Text("Play with native ARM64 Wine")
+                    Text("Without Rosetta 2. It prepares its own shaders at the first start.").foregroundStyle(.secondary)
+                }.toggleStyle(.switch).tint(ember).disabled(s.running)
+            }
+        }
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func link(_ tab: SettingsTab) -> some View {
+        Button { if let first = tab.options.first { show(first.id) } } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(tab.rawValue).font(.headline)
+                    Text(tab.about).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).wraps()
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            .padding(16).frame(maxWidth: .infinity, minHeight: 84, alignment: .leading).contentShape(Rectangle())
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.separator))
+        }.buttonStyle(.plain)
+    }
+
     private func boost(_ b: Boost) -> some View {
         let on = b.keys.allSatisfy { s.settings.chosen($0.key) == $0.value }
         return tile(b.id, b.icon, on: on, text: b.text) {
             Toggle(b.id, isOn: Binding(get: { on }, set: { now in
                 for (key, value) in b.keys where now || !b.stays.contains(key) { s.settings.choose(key, now ? value : nil) }
             })).toggleStyle(.switch).labelsHidden().tint(ember).disabled(s.running)
+        }
+    }
+
+    /// One choice that tools/macos/memory-saver.sh turns into several switches.
+    private var memory: some View {
+        let key = "WINMAC_MEMORY_SAVER", now = s.settings.chosen(key) ?? "0"
+        return tile("Memory saver", "memorychip", on: now != "0", text: "For 16 GB. Balanced: large textures are a step smaller, unused ones are let go. Most FPS: smaller still, and fewer people and cars, seen less far. No rays saves the most on top. New: not measured in play yet.") {
+            Picker("Memory saver", selection: Binding(get: { now }, set: { s.settings.choose(key, $0 == "0" ? nil : $0) })) {
+                Text("Off").tag("0")
+                Text("Balanced").tag("balanced")
+                Text("Most FPS").tag("fps")
+            }.labelsHidden().fixedSize().disabled(s.running)
         }
     }
 

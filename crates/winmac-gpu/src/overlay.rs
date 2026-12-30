@@ -693,6 +693,57 @@ pub mod external {
         PENDING.store(true, Ordering::Release);
     }
 
+    /// Shows a whole picture of straight RGBA rows over a drawable of `size`, cut to what is not clear; `None` nothing.
+    // shortcut: one owner of the place at a time (Online starts without other mods). Upgrade to a place each if both
+    // must show.
+    pub fn picture(shown: Option<(u32, u32, &[u8])>, size: (u32, u32)) {
+        let picture = shown.and_then(|(w, h, rgba)| {
+            let (x0, y0, x1, y1) = opaque(w, h, rgba)?;
+            let (cw, ch) = (x1 - x0, y1 - y0);
+            let mut cut = Vec::with_capacity(cw as usize * ch as usize * 4);
+            for y in y0..y1 {
+                let at = (y as usize * w as usize + x0 as usize) * 4;
+                cut.extend_from_slice(&rgba[at..at + cw as usize * 4]);
+            }
+            let (sx, sy) = (f64::from(size.0) / f64::from(w), f64::from(size.1) / f64::from(h));
+            let (left, top) = ((f64::from(x0) * sx) as u32, (f64::from(y0) * sy) as u32);
+            let (dw, dh) = ((f64::from(cw) * sx).round() as u32, (f64::from(ch) * sy).round() as u32);
+            (dw > 0 && dh > 0).then(|| (dw, dh, resample(cw, ch, &cut, dw, dh), left, top))
+        });
+        *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = picture;
+        PENDING.store(true, Ordering::Release);
+    }
+
+    /// The box (left, top, right, bottom) around the pixels of `rgba` that are not clear.
+    fn opaque(w: u32, h: u32, rgba: &[u8]) -> Option<(u32, u32, u32, u32)> {
+        if w == 0 || h == 0 || rgba.len() != w as usize * h as usize * 4 {
+            return None;
+        }
+        let mut found: Option<(u32, u32, u32, u32)> = None;
+        for (y, row) in (0u32..).zip(rgba.chunks_exact(w as usize * 4)) {
+            let seen = |p: &[u8]| p[3] != 0;
+            let Some(first) = row.chunks_exact(4).position(seen) else { continue };
+            let last = row.chunks_exact(4).rposition(seen).unwrap_or(first);
+            let (x0, y0, x1, _) = found.unwrap_or((w, y, 0, 0));
+            found = Some((x0.min(first as u32), y0, x1.max(last as u32 + 1), y + 1));
+        }
+        found
+    }
+
+    #[test]
+    fn a_picture_is_cut_to_what_shows() {
+        let mut rgba = vec![0u8; 4 * 3 * 4];
+        assert_eq!(opaque(4, 3, &rgba), None);
+        rgba[(4 + 1) * 4 + 3] = 9;
+        rgba[(2 * 4 + 2) * 4 + 3] = 9;
+        assert_eq!(opaque(4, 3, &rgba), Some((1, 1, 3, 3)));
+        picture(Some((4, 3, &rgba)), (8, 6));
+        let (w, h, px, at) = take().flatten().expect("shown");
+        assert_eq!((w, h, px.len(), at), (4, 4, 64, 2 | 2 << 32));
+        picture(None, (8, 6));
+        assert!(matches!(take(), Some(None)));
+    }
+
     /// `rgba` (`tw` x `th`) at `w` x `h`, nearest texel, as BGRA.
     fn resample(tw: u32, th: u32, rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
         let mut out = Vec::with_capacity(w as usize * h as usize * 4);

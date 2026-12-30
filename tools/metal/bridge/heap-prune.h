@@ -33,12 +33,41 @@ static double budget_gb(void)
 // WINMAC_METAL_GOVERNOR=1: the target the layer aims to keep the device's allocated size under, in bytes, as the
 // caller last gave it (entry 20); 0: none. Above it empty heaps are given back at once, as above the budget.
 static _Atomic u64 governor_target;
+// What the residency set holds, 0 unless WINMAC_METAL_GOVERNOR_RESIDENT=1 (winmac-gpu metal/governor.rs says why it is
+// then, with 3 GiB beside it, the use the governor goes by). The last figure read where another thread has the set: nobody waits for it.
+static u64 governor_resident(void)
+{
+    static dispatch_once_t once;
+    static bool on;
+    static _Atomic u64 last;
+    dispatch_once(&once, ^{ const char *e = getenv("WINMAC_METAL_GOVERNOR_RESIDENT"); on = e && *e && strcmp(e, "0") != 0; });
+    if (!on) return 0;
+    if (os_unfair_lock_trylock(&residency_lock)) {
+        atomic_store(&last, residency.allocatedSize);
+        os_unfair_lock_unlock(&residency_lock);
+    }
+    return atomic_load(&last);
+}
+static u64 governor_use(void)
+{
+    u64 allocated = device.currentAllocatedSize, resident = governor_resident();
+    const u64 beside = 3ull << 30;      // BESIDE there
+    return resident && resident + beside < allocated ? resident + beside : allocated;
+}
+// Past fifteen sixteenths of what macOS lets the device use, on any Mac and with no switch: work that needs more is
+// ended with "out of memory" (iogpu=8), so what costs the picture nothing goes first.
+static int memory_tight(void)
+{
+    static u64 most;
+    if (!most) most = device.recommendedMaxWorkingSetSize;
+    return most && governor_use() > most / 16 * 15;
+}
 static int over_budget(void)
 {
     double b = budget_gb();
     u64 t = atomic_load(&governor_target);
     if (b <= 0 && !t) return 0;
-    u64 now = device.currentAllocatedSize;
+    u64 now = governor_use();
     return (b > 0 && now / 1073741824.0 > b) || (t && now > t);
 }
 static void keep_heaps(NSUInteger out[3])

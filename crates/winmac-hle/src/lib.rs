@@ -13,6 +13,7 @@
 
 pub mod firstperson;
 mod host;
+pub mod mod_input;
 pub mod modules;
 pub mod population;
 mod registry;

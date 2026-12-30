@@ -37,6 +37,31 @@ pub fn title_tls_index() -> Option<u32> {
     (index != u32::MAX).then_some(index)
 }
 
+/// The calling thread's static TLS block of the title's image; 0 when it has none.
+pub fn title_tls_block() -> usize {
+    #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
+    {
+        let Some(index) = title_tls_index() else { return 0 };
+        let array: usize;
+        // SAFETY: the TEB's ThreadLocalStoragePointer (`gs:[58h]`; x18 is the TEB on ARM64EC).
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags));
+            #[cfg(target_arch = "arm64ec")]
+            std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array, options(nostack, readonly, preserves_flags));
+        }
+        if array == 0 {
+            return 0;
+        }
+        // SAFETY: the array has a slot for every index the OS gave out.
+        unsafe { ((array + index as usize * size_of::<usize>()) as *const usize).read() }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "arm64ec")))]
+    {
+        0
+    }
+}
+
 /// Redirects the image's TLS-array loads if the OS gave it an index other
 /// than 0. Returns the number of loads patched.
 ///

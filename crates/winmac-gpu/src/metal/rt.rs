@@ -3042,7 +3042,7 @@ pub(crate) fn empty_program(hash: &str) -> bool {
         }
         list
     });
-    part_out(hash) || (!list.is_empty() && list.iter().any(|h| h.eq_ignore_ascii_case(hash)))
+    crate::rays_indoors::miss(hash) || part_out(hash) || (!list.is_empty() && list.iter().any(|h| h.eq_ignore_ascii_case(hash)))
 }
 
 /// `WINMAC_RAYS_NEAR_BOUNCE=1`: whether structure slot `k` of program `hash` is the far world's, in a program of the

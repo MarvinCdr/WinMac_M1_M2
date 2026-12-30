@@ -73,7 +73,7 @@ clang -fobjc-arc -framework Foundation -framework Metal "$root/t.m" -o "$root/t"
 WINMAC_METAL_TILE_KINDS=1 "$root/t"
 # Off on every family, and an explicit value stays.
 mkdir -p "$root/tools/macos" "$root/target/metal"
-cp tools/macos/play-main-mac.sh "$root/tools/macos/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh "$root/tools/macos/"
 printf '#!/bin/sh\necho "${WINMAC_METAL_TILE_KINDS-unset}"\n' > "$root/tools/macos/winmac.sh"
 for family in 1007 1008 1009 1010; do
     printf '#!/bin/sh\necho %s\n' "$family" > "$root/target/metal/gpu-family"

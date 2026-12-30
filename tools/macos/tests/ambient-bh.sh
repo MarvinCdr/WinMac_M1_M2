@@ -218,10 +218,10 @@ int main(void) { @autoreleasepool {
     hfOut[0] = make_priv_tex(dev, q, W / 2, H / 2, MTLPixelFormatRGBA16Float, finit, 8);
     hfOut[1] = make_priv_tex(dev, q, W / 2, H / 2, MTLPixelFormatRGBA16Float, finit, 8);
 
-    static float s[30] = {1.0f, 0.8f, 0.6f, 0.1f, 0.45f, 1.0f, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0.5f, 0.2f, 1.2f, 0.2f, 2.5f, 0, 0, 0, 0, 0, 0, 0, 0, 0.15f, 0};
+    static float s[32] = {1.0f, 0.8f, 0.6f, 0.1f, 0.45f, 1.0f, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0.5f, 0.2f, 1.2f, 0.2f, 2.5f, 0, 0, 0, 0, 0, 0, 0, 0, 0.15f, 0};
     uint32_t *su = (uint32_t *)s; su[7] = W; su[8] = H; su[29] = 5;
-    static float sc[30]; memcpy(sc, s, sizeof s); sc[15] = 0.15f; sc[28] = -1.0f;
-    static float sf[30]; memcpy(sf, s, sizeof s); uint32_t *sfu = (uint32_t *)sf; sfu[7] = W / 2; sfu[8] = H / 2; sfu[26] = W; sfu[27] = H;
+    static float sc[32]; memcpy(sc, s, sizeof s); sc[15] = 0.15f; sc[28] = -1.0f;
+    static float sf[32]; memcpy(sf, s, sizeof s); uint32_t *sfu = (uint32_t *)sf; sfu[7] = W / 2; sfu[8] = H / 2; sfu[26] = W; sfu[27] = H;
 
     // Warm up GPU clocks so BH=0 is timed at steady frequency.
     {

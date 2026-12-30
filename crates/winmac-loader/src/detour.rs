@@ -66,6 +66,40 @@ pub enum DetourError {
     Protect(usize),
 }
 
+/// The first `len` bytes at `target`, when they are the ones `hash` (16 hex digits of their BLAKE3) was made from.
+///
+/// # Safety
+/// `len` readable bytes at `target`.
+unsafe fn known(target: usize, len: usize, hash: &str) -> Result<Vec<u8>, DetourError> {
+    if !(5..=MAX_DISPLACED).contains(&len) {
+        return Err(DetourError::Length(len));
+    }
+    // SAFETY: by contract.
+    let found = unsafe { std::slice::from_raw_parts(target as *const u8, len) };
+    if blake3::hash(found).to_hex()[..16] != *hash {
+        return Err(DetourError::OtherCode(target));
+    }
+    Ok(found.to_vec())
+}
+
+/// [`detour`] of a function known by a hash of its first `len` bytes (none RIP-relative).
+///
+/// # Safety
+/// As [`detour`].
+pub unsafe fn detour_hashed(target: usize, len: usize, hash: &str, hook: usize, original: &AtomicUsize) -> Result<(), DetourError> {
+    // SAFETY: by contract.
+    unsafe { detour(target, &known(target, len, hash)?, &[], hook, original) }
+}
+
+/// [`replace`] of a function known by a hash of its first `len` bytes.
+///
+/// # Safety
+/// As [`replace`].
+pub unsafe fn replace_hashed(target: usize, len: usize, hash: &str, hook: usize) -> Result<(), DetourError> {
+    // SAFETY: by contract.
+    unsafe { replace(target, &known(target, len, hash)?, hook) }
+}
+
 /// Puts `hook` in place of the function at `target`, whose first bytes are
 /// `displaced`, and stores in `original` what to call for the function as
 /// it was (same signature), before the first call can reach the hook.

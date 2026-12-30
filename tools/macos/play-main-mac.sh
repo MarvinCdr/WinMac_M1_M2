@@ -12,6 +12,8 @@ case "$exe" in /*) exe="Z:$(printf '%s' "$exe" | tr '/' '\\')" ;; esac
 # The BCPack tables file (WINMAC_BCPACK_TABLES, docs/tuning.md) the same way.
 case "${WINMAC_BCPACK_TABLES:-}" in /*) WINMAC_BCPACK_TABLES="Z:$(printf '%s' "$WINMAC_BCPACK_TABLES" | tr '/' '\\')"; export WINMAC_BCPACK_TABLES ;; esac
 d() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }
+. "$(dirname "$0")/memory-saver.sh"
+. "$(dirname "$0")/light-shaders.sh"
 # CrossOver Wine's msync: events and waits through Mach semaphores in the process instead of a round trip to the
 # wineserver each. The title wakes its job threads thousands of times a frame: walking the city on a 16 GB M5 its
 # SetEvent calls took ~47 ms of CPU a frame and the wineserver 20-47 % of a core; with msync the wineserver used

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../../.."
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/tools/macos"
-cp tools/macos/play-main-mac.sh "$root/tools/macos/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh "$root/tools/macos/"
 printf '#!/bin/sh\nprintf "%%s\\n" "${WINMAC_METALFX_FG_SETTLE-unset}"\n' > "$root/tools/macos/winmac.sh"
 chmod +x "$root/tools/macos/winmac.sh"
 for want in 1 0 swap; do

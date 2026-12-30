@@ -63,6 +63,33 @@ pub(crate) fn resource_desc(key: &[u32; 14]) -> ResourceDesc {
     unsafe { key.as_ptr().cast::<ResourceDesc>().read_unaligned() }
 }
 
+/// `WINMAC_METAL_MAX_TEX_DIM=<texels>` (read once; unset, 0 or under 64: none): the largest width or height of a
+/// mip handle's texture. Levels past it are never made.
+pub(crate) fn max_tex_dim() -> u64 {
+    static DIM: OnceLock<u64> = OnceLock::new();
+    *DIM.get_or_init(|| {
+        let dim = std::env::var("WINMAC_METAL_MAX_TEX_DIM").ok().and_then(|v| v.trim().parse().ok()).filter(|&d| d >= 64);
+        if let Some(dim) = dim {
+            tracing::info!("WINMAC_METAL_MAX_TEX_DIM: streamed textures hold no level over {dim} texels");
+        }
+        dim.unwrap_or(0)
+    })
+}
+
+/// The first level of a texture of description `key` within `cap` texels a side: only of block-compressed textures
+/// with levels, not of volumes, and never one under a block. From Florida Driving Sim (see NOTICE).
+pub(crate) fn cap_mip(key: &[u32; 14], cap: u64) -> u32 {
+    let d = resource_desc(key);
+    if cap == 0 || d.dimension == 4 || !super::format::compressed(super::format::pixel(crate::resource::pc_format(d.format))) {
+        return 0;
+    }
+    let (w, h) = (d.width, u64::from(d.height.max(1)));
+    let within = |m: &u32| w >> m <= cap && h >> m <= cap;
+    let block = |m: u32| m == 0 || (w >> m >= 4 && h >> m >= 4);
+    let last = (0..crate::resource::mip_count(&d).max(1)).take_while(|&m| block(m)).last().unwrap_or(0);
+    (0..last).find(within).unwrap_or(last)
+}
+
 /// The console layout of plane 0 of a texture of description `desc`
 /// (words); none for a buffer or a description the layout library does not
 /// know.

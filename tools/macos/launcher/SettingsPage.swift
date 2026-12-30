@@ -49,11 +49,11 @@ struct SettingsPage: View {
         PageBody {
             F10Note(s: s, wins: s.f10Wins().filter { !ConfigMapping.personal.contains($0.id) })
             if tab == .picture { FramePath(settings: s.settings) }
-            // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
-            ViewThatFits(in: .horizontal) {
-                sections.pickerStyle(.segmented).labelsHidden().fixedSize()
-                sections.pickerStyle(.menu).fixedSize()
+            VStack(alignment: .leading, spacing: 8) {
+                sections("WinMac", SettingsTab.winmac)
+                sections("M1-M2", SettingsTab.ours)
             }
+            if !tab.about.isEmpty { note(tab.about) }
             if tab == .rays {
                 RayFixCard(s: s) { rows(shown.filter { SettingsTab.rayFix.contains($0.id) }, headings: false) }
             }
@@ -64,17 +64,34 @@ struct SettingsPage: View {
     }
 
     private func rows(_ options: [Option], headings: Bool = true) -> some View {
-        ForEach(options) { option in
-            if headings, let heading = SettingsTab.headings[option.id] {
+        ForEach(Array(options.enumerated()), id: \.element.id) { at, option in
+            if headings, let heading = SettingsTab.headings[option.id], at == 0 || SettingsTab.headings[options[at - 1].id] != heading {
                 if option.id != options.first?.id { Divider() }
-                Text(heading).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 10)
+                Text(heading).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 4)
             } else if option.id != options.first?.id { Divider().padding(.leading, 16) }
             OptionRow(s: s, option: option, selected: selection == option.id) { selection = option.id; inspector = true }
+            Pairings(s: s, option: option, selected: selection == option.id)
         }
     }
 
-    private var sections: some View {
-        Picker("Section", selection: $tab) { ForEach(SettingsTab.allCases) { Text($0.rawValue).tag($0) } }
+    /// The tabs of WinMac and those of this fork, a row each. In a narrow window a row takes two lines.
+    private func sections(_ name: String, _ tabs: [SettingsTab]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { ForEach(tabs) { tabButton($0).fixedSize() } }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], alignment: .leading, spacing: 6) { ForEach(tabs) { tabButton($0) } }
+            }
+        }
+    }
+
+    private func tabButton(_ item: SettingsTab) -> some View {
+        Button { tab = item } label: {
+            Text(item.rawValue).font(.callout.weight(tab == item ? .semibold : .regular)).foregroundStyle(tab == item ? AnyShapeStyle(mint) : AnyShapeStyle(.primary))
+                .lineLimit(1).padding(.horizontal, 11).frame(height: 28).frame(maxWidth: .infinity)
+                .background(tab == item ? AnyShapeStyle(mint.opacity(0.18)) : AnyShapeStyle(Color.primary.opacity(0.06)), in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(tab == item ? .isSelected : [])
     }
 
     @ViewBuilder private var extras: some View {
@@ -103,12 +120,15 @@ struct SettingsPage: View {
                 }.toggleStyle(.switch)
             }
         case .world: EmptyView()
-        case .advanced:
-            note("Settings of the game's own file that its menus do not show. Default leaves each as it is; a choice is written before the next start.")
-        case .rays:
-            note("For Lighting = Hardware rays. Those below the first card are diagnostics, or did not help on an M2 Pro (see each).")
-        case .zverdvd:
-            note("Speed-ups ported from ZverDVD (GPL-3.0), each off unless turned on. Measure on this Mac before keeping one. Shader ones translate shaders again once.")
+        case .rays: EmptyView()
+        case .frames:
+            if s.settings.values["WINMAC_METALFX_FG"] == "0" { note("Choose a generator to see its options.") }
+        case .boost, .memory:
+            note("Parts of this come from ZverDVD, Florida Driving Sim and other WinMac forks (GPL-3.0; see NOTICE). All count from the next start.")
+        case .graphics:
+            note("Default leaves the game’s own value. A choice is written before the next start.")
+        case .testing:
+            note("Nothing here is needed to play. Change one at a time, and go back to the default if something looks wrong.")
         }
     }
 
@@ -251,7 +271,10 @@ struct OptionRow: View {
 
     private func words(_ reason: String?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(option.name).fontWeight(.medium)
+            HStack(spacing: 6) {
+                Text(option.name).fontWeight(.medium)
+                if select != nil, let advice = Advice.all[option.id] { AdviceTags(advice: advice) }
+            }
             if let reason {
                 Text(reason).font(.callout).foregroundStyle(warning).wraps()
             } else if select == nil {
@@ -259,7 +282,7 @@ struct OptionRow: View {
                 let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
                 if !text.isEmpty { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
             } else if let info = Catalogue.app[option.id] {
-                Text(info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                Text(Advice.all[option.id] != nil && !option.hint.isEmpty ? option.hint : info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
             }
         }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -267,6 +290,101 @@ struct OptionRow: View {
     private func set(_ value: String?) {
         s.settings.choose(option.id, value)
         select?()
+    }
+}
+
+/// Under an option that is on: what is better on or off with it, why, and its switch. What is as advised shows only while the option is selected.
+private struct Pairings: View {
+    @ObservedObject var s: Session
+    let option: Option
+    let selected: Bool
+
+    var body: some View {
+        let pairs = s.settings.pairings(option.id, family: MacHardware.familyNumber, ram: MacHardware.ramGB)
+        if selected ? !pairs.isEmpty : pairs.contains(where: { !s.settings.follows($0) }) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Goes with \(option.name)").font(.callout.weight(.semibold))
+                ForEach(pairs.filter { selected || !s.settings.follows($0) }) { pair in
+                    let name = allOptions.first { $0.id == pair.other }?.name ?? Catalogue.app[pair.other]?.name ?? pair.other
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(pair.other == "RAYS" ? "Ray tracing" : name)
+                                let on = pair.better != nil && pair.better != "0"
+                                Tag(on ? "Better on" : "Better off", color: s.settings.follows(pair) ? .secondary : on ? mint : warning)
+                            }
+                            Text(pair.why).font(.callout).foregroundStyle(.secondary).wraps()
+                        }
+                        Spacer(minLength: 8)
+                        Toggle(name, isOn: Binding(get: { pair.other == "RAYS" ? s.settings.hardwareRays : s.settings.pairingOn(pair) },
+                                                   set: { s.settings.turn(pair, on: $0) }))
+                            .toggleStyle(.switch).labelsHidden()
+                    }
+                }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(mint.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 16).padding(.bottom, 12)
+        }
+    }
+}
+
+private extension Advice.Verdict {
+    var color: Color {
+        switch self {
+        case .yes, .maybe: mint
+        case .no: warning
+        default: .secondary
+        }
+    }
+}
+
+/// What we would do with an option on this Mac, beside its name.
+private struct AdviceTags: View {
+    let advice: Advice
+
+    var body: some View {
+        let now = advice.verdict(family: MacHardware.familyNumber, ram: MacHardware.ramGB)
+        if now == .yes || now == .maybe || now == .no { Tag(now.rawValue, color: now.color).help("For this \(MacHardware.chipName) with \(MacHardware.ramGB) GB") }
+        if advice.memory != .any { Tag(advice.memory.rawValue) }
+    }
+}
+
+/// Which Macs an option is for, and how we know.
+private struct AdviceFacts: View {
+    let advice: Advice
+    let option: Option
+
+    var body: some View {
+        let mine = MacHardware.familyNumber
+        let now = advice.verdict(family: mine, ram: MacHardware.ramGB)
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Which Mac it is for").font(.headline)
+            row("This Mac", now, bold: true)
+            row("M1", advice.m1)
+            row("M2", advice.m2)
+            row("M3 or later", advice.newer)
+            HStack {
+                Text("Memory")
+                Spacer()
+                Text(advice.memory.rawValue).foregroundStyle(.secondary)
+            }.accessibilityElement(children: .combine)
+            HStack {
+                Text("Choose")
+                Spacer()
+                Text(advice.value.map { v in option.choices.first { $0.0 == v }?.1 ?? v } ?? "The default").foregroundStyle(.secondary)
+            }.accessibilityElement(children: .combine)
+        }.font(.callout)
+        Text("How we know").font(.headline)
+        Text(advice.why).font(.callout).textSelection(.enabled).wraps()
+    }
+
+    private func row(_ name: String, _ verdict: Advice.Verdict, bold: Bool = false) -> some View {
+        HStack {
+            Text(name).fontWeight(bold ? .semibold : .regular)
+            Spacer()
+            Text(verdict.rawValue).foregroundStyle(verdict.color).fontWeight(bold ? .semibold : .regular)
+        }.accessibilityElement(children: .combine)
     }
 }
 
@@ -360,11 +478,16 @@ private struct Explanation: View {
             if let option {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(option.name).font(.title3.bold())
+                    let advice = Advice.all[option.id]
                     if let info = Catalogue.app[option.id] {
                         // The option's own text says more about its choices, and changes with the state of this Mac.
                         Text(live ?? info.summary).wraps()
                         Divider()
-                        SwitchFacts(info: info)
+                        if let advice {
+                            AdviceFacts(advice: advice, option: option)
+                            Divider()
+                        }
+                        SwitchFacts(info: info, tests: advice == nil || info.tested != nil)
                     } else if let live { Text(live).wraps() }
                 }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -375,6 +498,8 @@ private struct Explanation: View {
 /// The facts about a switch, the same in Settings and All switches.
 struct SwitchFacts: View {
     let info: SwitchInfo
+    /// Whether to say on which chips it was tested. Our own options say it in words instead.
+    var tests = true
     /// The last list of shared configs this Mac loaded. Read once: the page is about explaining, not about news.
     private static let shared = ConfigCache.load()
 
@@ -395,17 +520,19 @@ struct SwitchFacts: View {
         // On a line of its own: a name broken with a hyphen could be copied wrongly.
         Text(info.key).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
             .lineLimit(1).minimumScaleFactor(0.6).textSelection(.enabled)
-        Text("Tested on").font(.headline)
-        VStack(alignment: .leading, spacing: 7) {
-            ForEach(Catalogue.app.chips.families) { family in
-                let result = info.tested?[String(family.family)]
-                HStack(spacing: 8) {
-                    Image(systemName: result == nil ? "circle.dashed" : "checkmark.circle.fill")
-                        .foregroundStyle(result == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(mint)).accessibilityHidden(true)
-                    Text(family.label + (family.family == mine ? " (this Mac)" : ""))
-                    Spacer()
-                    Text(result == "measured" ? "Measured" : result == "played" ? "Played" : "No result").foregroundStyle(.secondary)
-                }.font(.callout).accessibilityElement(children: .combine)
+        if tests {
+            Text("Tested on").font(.headline)
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Catalogue.app.chips.families) { family in
+                    let result = info.tested?[String(family.family)]
+                    HStack(spacing: 8) {
+                        Image(systemName: result == nil ? "circle.dashed" : "checkmark.circle.fill")
+                            .foregroundStyle(result == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(mint)).accessibilityHidden(true)
+                        Text(family.label + (family.family == mine ? " (this Mac)" : ""))
+                        Spacer()
+                        Text(result == "measured" ? "Measured" : result == "played" ? "Played" : "No result").foregroundStyle(.secondary)
+                    }.font(.callout).accessibilityElement(children: .combine)
+                }
             }
         }
         if let effect = info.effect {

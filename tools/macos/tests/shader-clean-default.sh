@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../../.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir/tools/macos" "$dir/target/metal"
-cp tools/macos/play-main-mac.sh tools/macos/rays*.sh "$dir/tools/macos/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh tools/macos/rays*.sh "$dir/tools/macos/"
 cat > "$dir/tools/macos/winmac.sh" <<'STUB'
 #!/bin/sh
 echo "${WINMAC_SHADER_CLEAN-unset} ${WINMAC_SHADER_CLEAN_PASSES-unset}${SHOW_REFIT:+ ${WINMAC_METAL_RT_TOP_REFIT-unset} ${WINMAC_METAL_RT_TOP_REFIT_NEW-unset}}"

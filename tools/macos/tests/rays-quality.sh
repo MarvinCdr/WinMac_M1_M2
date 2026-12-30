@@ -23,4 +23,8 @@ for bad in 0 4 101 1000 x 7x ""; do check "WINMAC_RAYS_QUALITY=$bad" "2 - - - - 
 check "WINMAC_RAYS_QUALITY=50 WINMAC_RAYS_MIN_SIZE=0" "2 0 4 1 1 3"
 new() { env -i PATH=/usr/bin:/bin $1 sh -c 'd() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }; . "$0/tools/macos/rays.sh" 2>/dev/null; echo "${WINMAC_REFLECT_NEW:--}"' "$root"; }
 [ "$(new "") $(new WINMAC_REFLECT_MOST=80) $(new "WINMAC_REFLECT_MOST=80 WINMAC_REFLECT_NEW=2")" = "- 1 2" ] || { echo "rays-quality.sh: a reflection cap does not reach new pixels" >&2; exit 1; }
+line() { env -i PATH=/usr/bin:/bin $1 sh -c 'd() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }; . "$0/tools/macos/rays.sh" 2>/dev/null; echo "${WINMAC_FSR4_MTL4_INLINE:--}"' "$root"; }
+[ "$(line "") $(line WINMAC_MTL4_RT_M3=2) $(line "WINMAC_MTL4_RT_M3=2 WINMAC_FSR4_MTL4_INLINE=1") $(line "WINMAC_MTL4_RT_M3=2 WINMAC_RAYS_QUALITY=5")" = "- 0 1 -" ] || { echo "rays-quality.sh: FSR 4 on the wrong queue" >&2; exit 1; }
+rooms() { env -i PATH=/usr/bin:/bin WINMAC_MTL4_RT_M3=2 $1 sh -c 'd() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }; . "$0/tools/macos/rays.sh" 2>/dev/null; echo "${WINMAC_AMBIENT:--}${WINMAC_AMBIENT_LEFT:--}${WINMAC_RT_FILL:--}${WINMAC_ALPHA_LIGHT:--}"' "$root"; }
+[ "$(rooms "") $(rooms WINMAC_RAYS_INDOORS=1) $(rooms WINMAC_RAYS_INDOORS=2) $(rooms "WINMAC_RAYS_INDOORS=1 WINMAC_RAYS_QUALITY=50")" = "---- estimate3-0 estimate3-0 estimate310" ] || { echo "rays-quality.sh: rays only indoors have no light outdoors" >&2; exit 1; }
 echo "rays-quality.sh passed"

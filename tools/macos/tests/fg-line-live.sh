@@ -79,7 +79,7 @@ OBJC
 /usr/bin/clang -include "$TMP/winmac-family.h" -arch arm64 -mmacosx-version-min=15.0 -O1 -g -fobjc-arc -fsanitize=bounds -fsanitize-trap=bounds -Wno-unused-function \
     -iquote "$ROOT/tools/metal/frame-replay" -iquote "$ROOT/tools/metal/bridge" -I"$ROOT/tools/metal/bridge" -I"$ROOT" \
     -x objective-c "$TMP/t.m" "$ROOT/tools/metal/bridge/dualsense.m" -framework Metal -framework MetalFX -framework QuartzCore \
-    -framework Foundation -framework AppKit -framework CoreAudio -framework GameController -framework CoreHaptics -framework IOKit -o "$TMP/t"
+    -framework Foundation -framework AppKit -framework WebKit -framework CoreAudio -framework GameController -framework CoreHaptics -framework IOKit -o "$TMP/t"
 for m in ${MULTS:-2.5 3 4 6.5}; do
     WINMAC_METAL4_CMD=1 WINMAC_METAL_NO_CACHE=1 WINMAC_METALFX_FG=1 WINMAC_FG_ENGINE=duck WINMAC_METALFX_FG_DUCK_MULT=$m \
         WINMAC_METALFX_FG_DUCK_TEXT=1 WINMAC_MTL4_PRESENT_WHEN_DONE=${DONE:-1} "$TMP/t" 2> "$TMP/$m.log" || {

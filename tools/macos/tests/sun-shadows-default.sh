@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../../.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir/tools/macos" "$dir/target/metal" "$dir/bin"
-cp tools/macos/play-main-mac.sh "$dir/tools/macos/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh "$dir/tools/macos/"
 cat > "$dir/tools/macos/winmac.sh" <<'STUB'
 #!/bin/sh
 echo "${WINMAC_FULL_SUN_SHADOWS-unset}"

@@ -13,6 +13,14 @@ use std::path::{Path, PathBuf};
 /// Plugin hosts that load the `.asi` files beside them themselves.
 const ASI_HOSTS: &[&str] = &["vicehook.dll"];
 
+/// The mapped title, and where this run keeps its data.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Title<'a> {
+    pub base: usize,
+    pub size: usize,
+    pub data_dir: &'a Path,
+}
+
 /// What happened to one mod file in [`load_folders`].
 #[derive(Debug, PartialEq, Eq)]
 enum ModEvent {
@@ -25,7 +33,7 @@ enum ModEvent {
 }
 
 #[cfg(windows)]
-fn load_library(path: &Path, title_base: usize) -> Result<(), u32> {
+fn load_library(path: &Path, title: &Title) -> Result<(), u32> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -57,14 +65,30 @@ fn load_library(path: &Path, title_base: usize) -> Result<(), u32> {
         let tls = winmac_loader::title_tls_index().unwrap_or(u32::MAX);
         // SAFETY: the export's documented signature; called once, before the title runs.
         let init: extern "C" fn(usize, u32) = unsafe { std::mem::transmute(init) };
-        init(title_base, tls);
+        init(title.base, tls);
         println!("mod            bbc_mod_init called for {}", path.display());
+    }
+    // Mod API v4 (FasterMP, `WINMAC_ONLINE=1`): its host is `crate::online`.
+    if online() {
+        // SAFETY: as above.
+        let main = unsafe { GetProcAddress(handle, c"larp_mod_main".as_ptr().cast()) };
+        if !main.is_null() {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let ok = crate::online::install(title.base, title.size)
+                && crate::online::init_plugin(&file, &file, handle, main, title.data_dir);
+            println!("online         {} {}", if ok { "Mod API v4 started for" } else { "could not start" }, path.display());
+        }
     }
     Ok(())
 }
 
+/// The Online page started the game (`WINMAC_ONLINE=1`).
+fn online() -> bool {
+    std::env::var("WINMAC_ONLINE").is_ok_and(|v| v.trim() == "1")
+}
+
 #[cfg(not(windows))]
-fn load_library(_path: &Path, _title_base: usize) -> Result<(), u32> {
+fn load_library(_path: &Path, _title: &Title) -> Result<(), u32> {
     Err(0)
 }
 
@@ -142,6 +166,10 @@ fn discover_dir(dir: &Path) -> Option<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
+        // FasterMP's own host draws through DXGI, which Metal does not show; `crate::online` is its host here.
+        if online() && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("sixm_host.dll")) {
+            continue;
+        }
         if path.is_file() && (has_ext(&path, "dll") || has_ext(&path, "asi")) {
             files.push(path);
         }
@@ -150,7 +178,7 @@ fn discover_dir(dir: &Path) -> Option<Vec<PathBuf>> {
 }
 
 /// Loads `.dll` and `.asi` plugins when `WINMAC_MODS=1` or `WINMAC_MODS_DIR` is set.
-pub fn load_mods(title_base: usize) {
+pub fn load_mods(title: &Title) {
     let dirs = mod_dirs();
     if dirs.is_empty() {
         return;
@@ -165,7 +193,7 @@ pub fn load_mods(title_base: usize) {
     } else {
         "no x86-64 entries: a mod that patches it will stop the game"
     });
-    load_folders(folders, |p| load_library(p, title_base), |ev| match ev {
+    load_folders(folders, |p| load_library(p, title), |ev| match ev {
         ModEvent::Loaded(path) => {
             println!("mod            loaded {}", path.display());
             tracing::info!(path = %path.display(), "mods: loaded");

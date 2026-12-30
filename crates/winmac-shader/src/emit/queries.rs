@@ -86,6 +86,37 @@ pub(crate) struct Planned {
     /// that commits at one skips the other, and both go on to load the
     /// committed hit's fields) tells per lane whose hit it holds.
     pub id: u32,
+    /// The `allocateRayQuery` static flags for this query.
+    pub static_flags: u32,
+}
+
+/// Static DXIL `allocateRayQuery` flags for `query`.
+pub(crate) fn static_flags(query: &Query) -> u32 {
+    use crate::ir::sites::{Cull, Opaque, Role};
+    let opaque = match query.opaque {
+        Opaque::Force => 0x01,
+        Opaque::Only => 0x80,
+        Opaque::Found => 0,
+        Opaque::ForceNon => 0x02,
+    };
+    let accept_first = match &query.candidates {
+        Some(c) => c.state_kept,
+        None => {
+            query.fields.is_empty()
+                && query.results.iter().all(|o| {
+                    matches!(
+                        o.role,
+                        Role::Pointer(_) | Role::Count | Role::Exec | Role::Kept | Role::Fixed(_)
+                    )
+                })
+        }
+    };
+    let cull = match query.cull {
+        Cull::None => 0,
+        Cull::Back => 0x10,
+        Cull::Front => 0x20,
+    };
+    opaque | 0x200 | if accept_first { 0x04 } else { 0 } | cull
 }
 
 /// The node pointer a query of number `id` leaves: a triangle's (kind 1),
@@ -378,7 +409,8 @@ fn form_with(input: &EmitInput<'_>, options: Options, world: bool) -> Option<Hos
         };
         roots.extend(query.root);
         let id = planned.len() as u32 + 1;
-        planned.push(Planned { query, structure, id });
+        let flags = static_flags(&query);
+        planned.push(Planned { query, structure, id, static_flags: flags });
     }
     if world && !views.iter().any(|v| v.2) {
         return None;

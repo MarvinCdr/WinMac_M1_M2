@@ -131,6 +131,7 @@ mod exposure_rate;
 pub mod title_defaults;
 #[cfg(windows)]
 pub mod external;
+pub mod web_stage;
 pub mod fence;
 // The sleep of a thread that waits for a fence's value in memory (`WINMAC_FENCE_SLEEP`).
 pub mod fence_sleep;
@@ -231,6 +232,8 @@ mod ranges;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, target_os = "macos", test))]
 mod ray_skip;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod rays_indoors;
 mod reflect_new;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]

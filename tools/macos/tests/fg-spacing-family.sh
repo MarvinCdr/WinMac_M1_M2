@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../../.."
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/tools/macos" "$root/target/metal" "$root/shaders/replace"
-cp tools/macos/play-main-mac.sh "$root/tools/macos/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh "$root/tools/macos/"
 cat > "$root/target/metal/gpu-family" <<'END'
 #!/bin/sh
 [ -n "$FAMILY" ] || exit 1

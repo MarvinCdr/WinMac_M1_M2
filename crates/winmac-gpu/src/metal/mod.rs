@@ -722,6 +722,23 @@ impl Metal {
         Ok(ComputePipeline { handle: a.handle, threads: a.threads })
     }
 
+    /// `WINMAC_METAL_GPU_SPLIT` ([`bridge::GPU_SPLIT_AT`]).
+    pub(crate) fn split_encoders_at(&self, handle: u64) {
+        let mut a = PipelineArgs {
+            kind: bridge::GPU_SPLIT_AT,
+            dxil: 0,
+            len: 0,
+            ok: 0,
+            handle,
+            threads: [0; 3],
+            convert_us: 0,
+            build_us: 0,
+            err: [0; 256],
+        };
+        // SAFETY: the entry's struct; with this kind it reads `handle` alone.
+        unsafe { self.bridge.call(Call::Pipeline, &mut a) };
+    }
+
     /// A render pipeline from a vertex (or, with `mesh`, a mesh) program and
     /// an optional fragment program, each a DXIL container that carries its
     /// own root signature.
@@ -1164,6 +1181,12 @@ impl Metal {
     pub(crate) fn pad_audio(&self, block: &mut crate::dualsense::PadAudio) {
         // SAFETY: entry 25 op 8 or 11 consumes the entire value-only block synchronously.
         unsafe { self.bridge.call(Call::DualSense, block) };
+    }
+
+    pub(crate) fn web(&self, mut args: bridge::WebArgs) -> bridge::WebArgs {
+        // SAFETY: the entry's struct; its pointers are the caller's slices, read or written before it returns.
+        unsafe { self.bridge.call(Call::Web, &mut args) };
+        args
     }
 
     pub(crate) fn dualsense(&self, sample: &mut crate::dualsense::Sample) -> bool {

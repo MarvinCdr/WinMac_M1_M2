@@ -32,6 +32,8 @@ pub mod bone_matrices;
 pub mod callhook;
 #[cfg(windows)]
 pub mod detour;
+#[cfg(windows)]
+pub mod guarded_call;
 pub mod relocate;
 #[cfg(windows)]
 mod replay;
@@ -122,14 +124,14 @@ pub use patch::patch_code;
 #[cfg(windows)]
 pub use after::call_after;
 #[cfg(windows)]
-pub use detour::{DetourError, call_site, call_stub, detour, near_data, patch, replace};
+pub use detour::{DetourError, call_site, call_stub, detour, detour_hashed, near_data, patch, replace, replace_hashed};
 pub use relocate::{MoveError, Moved, function_ends};
 #[cfg(windows)]
 pub use relocate::move_data;
 #[cfg(windows)]
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
 #[cfg(windows)]
-pub use tls::title_tls_index;
+pub use tls::{title_tls_block, title_tls_index};
 pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use resolve::{ImportResolver, Provenance, Resolution};
 #[cfg(all(windows, feature = "diagnostics"))]

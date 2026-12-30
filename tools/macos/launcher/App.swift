@@ -31,7 +31,7 @@ struct WinMacApp: App {
 enum Page: String, CaseIterable, Identifiable {
     case play = "Play", settings = "Settings", controls = "Controls", configs = "Configs", benchmarks = "Benchmarks"
     case setup = "Setup", switches = "All switches", log = "Log", help = "Help"
-    case m1m2 = "M1-M2", mods = "Mods"
+    case m1m2 = "M1-M2", mods = "Mods", online = "Online"
     var id: String { rawValue }
     static let main: [Page] = [.play, .settings, .controls, .configs, .benchmarks]
     static let tools: [Page] = [.setup, .switches, .log, .help]
@@ -48,6 +48,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .help: "questionmark.circle"
         case .m1m2: "cpu"
         case .mods: "puzzlepiece.extension"
+        case .online: "globe"
         }
     }
     var subtitle: String {
@@ -86,7 +87,7 @@ struct Launcher: View {
                 }
         }
         .onAppear {
-            if firstVisit && s.needsSetup { page = .setup }
+            if firstVisit && s.needsSetup { page = .m1m2 }
             firstVisit = false
         }
         .alert("Update WinMac_M1_M2?", isPresented: Binding(get: { updater.offer != nil }, set: { if !$0 { updater.offer = nil } })) {
@@ -119,11 +120,11 @@ struct Launcher: View {
                 link("Community", "person.2", "https://fluxer.gg/z1ZmC3sG")
             }
             Section {
-                ForEach([Page.mods], id: \.self) { item($0) }
+                ForEach([Page.mods, .online], id: \.self) { item($0) }
             } header: {
                 VStack(alignment: .leading, spacing: 10) {
                     Divider()
-                    Text("Mods")
+                    Text("Mods and online")
                 }
             }
             Section {
@@ -144,7 +145,7 @@ struct Launcher: View {
 
     private func item(_ page: Page) -> some View {
         Label(page.rawValue, systemImage: page.icon)
-            .badge(page == .setup && s.needsSetup ? Text("!") : page == .log && s.running ? Text(s.settingUp ? "Setup" : s.benchmarking ? "Benchmark" : "Playing") : nil)
+            .badge(page == .m1m2 && s.needsSetup ? Text("!") : page == .log && s.running ? Text(s.settingUp ? "Setup" : s.benchmarking ? "Benchmark" : "Playing") : nil)
             .tag(page as Page?)
     }
 
@@ -216,7 +217,8 @@ struct Launcher: View {
         case .log: PageBody { session }
         case .help: PageBody { help }
         case .mods: PageBody { ModsPage(s: s) }
-        case .m1m2: PageBody { M1M2Page(s: s, updater: updater) { page = $0 } }
+        case .online: PageBody { OnlinePage(s: s) }
+        case .m1m2: PageBody { M1M2Page(s: s, updater: updater, open: { page = $0 }, show: { option = $0; page = .settings }) }
         }
     }
 
@@ -258,6 +260,11 @@ struct Launcher: View {
 
     var system: some View {
         Group {
+            Panel(spacing: 10) {
+                Label { Text("Setup is on the M1-M2 page now").font(.title3.bold()) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(warning) }
+                Text("Use **M1-M2** in the sidebar to set up this Mac, install what is missing and update. The steps below come from the original WinMac: they do not install this fork’s engine. Files and saves are still here.").wraps()
+                Button("Open M1-M2") { page = .m1m2 }.buttonStyle(Primary())
+            }
             SetupSteps(s: s) { page = $0 }
             // First the one engine that every player needs.
             if !s.needsSetup || s.settings.wineArm64 {
@@ -335,7 +342,7 @@ struct Launcher: View {
             Panel { Text(shaderAdvice).lineSpacing(3).wraps() }
             Heading("When something is wrong")
             Panel {
-                Text("**The window stays black.** Look at Setup for missing parts, then turn off Retina resolution under Settings → Picture.").wraps()
+                Text("**The window stays black.** Look at M1-M2 for missing parts, then turn off Retina resolution under Settings → Picture.").wraps()
                 Text("**The game stops.** Turn on “Keep a log of each session” under Settings → While you play, and play again. The log says more.").wraps()
                 Text("**It runs slowly.** Choose a calmer goal on Play, or lower Render quality under Settings → Picture.").wraps()
                 HStack {

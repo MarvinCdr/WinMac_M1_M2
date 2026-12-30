@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../../.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-cp tools/macos/play-main-mac.sh "$dir/"
+cp tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh "$dir/"
 cat > "$dir/winmac.sh" <<'STUB'
 #!/bin/sh
 set -u
@@ -24,7 +24,7 @@ test "$(launch WINMAC_METALFX_FG=1 WINMAC_METALFX_FG_CLEAN=1)" = '1/1/1/1'
 scripts="$dir/tools/macos"
 fsr="$dir/target/metal-arm64-fsr4"
 mkdir -p "$scripts" "$fsr/aarch64-windows" "$fsr/aarch64-unix"
-cp tools/macos/repro-native.sh tools/macos/play-main-mac.sh "$scripts/"
+cp tools/macos/repro-native.sh tools/macos/play-main-mac.sh tools/macos/memory-saver.sh tools/macos/light-shaders.sh "$scripts/"
 echo stub >"$fsr/aarch64-windows/winmac_metal.dll"
 echo stub >"$fsr/aarch64-unix/winmac_metal.so"
 printf '%s\n' '#!/bin/sh' 'echo "$FAMILY"' >"$fsr/gpu-family"

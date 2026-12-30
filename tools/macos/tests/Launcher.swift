@@ -778,7 +778,7 @@ struct LauncherTests {
         precondition(settings.runtimeLabel("arm64-crossarch", "Native ARM64 (CrossArch)", arm64Installed: true, crossArch: false).hasSuffix("(not installed)"))
         precondition(settings.runtimeLabel("arm64-crossarch", "Native ARM64 (CrossArch)", arm64Installed: true, crossArch: true) == "Native ARM64 (CrossArch)")
         precondition(settings.runtimeLabel("arm64-fex", "Native ARM64 (FEX)", arm64Installed: true, crossArch: false) == "Native ARM64 (FEX)")
-        precondition(settings.runtimeHint(arm64Installed: false, crossArch: false).contains("Setup → Native ARM64 Wine"))
+        precondition(settings.runtimeHint(arm64Installed: false, crossArch: false).contains("on the page M1-M2"))
         precondition(settings.runtimeHint(arm64Installed: true, crossArch: false).contains("FEX-darwin"))
         precondition(settings.runtimeHint(arm64Installed: true, crossArch: true).contains("CrossArchitecture.framework"))
         precondition(settings.runtimeHint(arm64Installed: true, crossArch: true, outdated: true).contains("out of date"))

@@ -243,7 +243,8 @@ static id<MTLAccelerationStructure> alloc_private_as(u64 size)
 // With `detail` set the pools' sizes and what is used of them are counted too (a walk of every heap: the caller
 // asks for it once a minute), and `resident` is the residency set's allocated size: what of `allocated` is outside it
 // (wrapped title memory nothing has used yet, and what the set leaves out) is said in the governor's line and still
-// counted as use. `pruned` is the bytes of empty heaps given back since the start.
+// counted as use, unless WINMAC_METAL_GOVERNOR_RESIDENT=1: then `resident` is asked for every time and is the use, with 3 GiB beside it.
+// `pruned` is the bytes of empty heaps given back since the start.
 struct memory_args { u64 target, detail, allocated, working_set, pruned, tex, tex_used, rt, rt_used, buf, buf_used, resident; };
 static void pool_bytes_locked(NSMutableArray<id<MTLHeap>> *pool, u64 *size, u64 *used)
 {
@@ -260,7 +261,8 @@ static NTSTATUS memory(void *p)
         atomic_store(&governor_target, a->target);
         a->allocated = device.currentAllocatedSize;
         a->working_set = device.recommendedMaxWorkingSetSize;
-        if (a->target && a->allocated > a->target) prune_empty_tex_heaps();
+        a->resident = governor_resident();
+        if (a->target && governor_use() > a->target) prune_empty_tex_heaps();
         a->pruned = atomic_load(&pruned_bytes);
         if (a->detail) {
             os_unfair_lock_lock(&tex_heap_lock);

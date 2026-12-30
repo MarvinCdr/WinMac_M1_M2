@@ -748,6 +748,9 @@ impl MetalPipeline {
                     if names_handles() || encoder_handles() {
                         tracing::info!(handle = format_args!("{:#x}", p.handle), ?shaders, threads = ?p.threads, "metal: compute pipeline made");
                     }
+                    if std::env::var("WINMAC_METAL_GPU_SPLIT").is_ok_and(|v| v == shaders[0].hash) {
+                        m.split_encoders_at(p.handle);
+                    }
                     let barrier_after = barrier_after_pipes().contains(&shaders[0].hash.to_ascii_lowercase());
                     let heap_ray_queries = host[0].0.heap && host[0].0.uses_ray_queries();
                     let structure_slots = winmac_shader::emit::queries::SLOT_STRUCTURE

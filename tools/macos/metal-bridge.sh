@@ -182,7 +182,7 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 43
+#define ABI 44
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -365,6 +365,9 @@ static double pool_gib(NSMutableArray<id<MTLHeap>> *pool, int *n, double *used)
 static _Atomic long long placed_heaps, placed_heap_bytes;
 static id<MTLBuffer> rt_diag_buf;
 static void view_pool_say(void);
+#if WINMAC_HAVE_MTL4
+static void slot_room_say(void);
+#endif
 static void say_memory(const char *when)
 {
     int nt = 0, nr = 0, nb = 0;
@@ -380,12 +383,24 @@ static void say_memory(const char *when)
     if (atomic_load(&placed_heaps))
         fprintf(stderr, "winmac_metal: alias pool heaps %lld (%.2f GiB)\n", atomic_load(&placed_heaps), atomic_load(&placed_heap_bytes) / 1073741824.0);
     view_pool_say();
+#if WINMAC_HAVE_MTL4
+    slot_room_say();
+#endif
     os_unfair_lock_lock(&residency_lock);
     u64 resident = residency.allocatedSize, count = residency.allocationCount;
     os_unfair_lock_unlock(&residency_lock);
     fprintf(stderr, "winmac_metal: memory at %s: device %.1f GiB allocated of %.1f GiB working set; residency set %.1f GiB in %llu allocations\n",
             when, device.currentAllocatedSize / 1073741824.0, device.recommendedMaxWorkingSetSize / 1073741824.0,
             resident / 1073741824.0, count);
+    // What the process takes of the Mac's memory (Activity Monitor's number), and macOS's own verdict (1 fine, 2 short, 4 critical).
+    task_vm_info_data_t vm = {0};
+    mach_msg_type_number_t vm_n = TASK_VM_INFO_COUNT;
+    int pressure = 0;
+    size_t pressure_len = sizeof(pressure);
+    sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &pressure_len, NULL, 0);
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &vm_n) == KERN_SUCCESS)
+        fprintf(stderr, "winmac_metal: the process takes %.1f GiB of the Mac's memory (%.1f compressed); macOS memory pressure %d\n",
+                vm.phys_footprint / 1073741824.0, vm.compressed / 1073741824.0, pressure);
     if (rt_diag_buf) {
         const uint32_t *rd = (const uint32_t *)rt_diag_buf.contents;
         if (rd[0] || rd[1] || rd[2] || rd[3] || rd[4] || rd[5]) {
@@ -1025,6 +1040,8 @@ static void press_down(NSEvent *event, uint32_t bit, int pressure)
             (unsigned long long)n, bit, (unsigned long long)event.associatedEventsMask, capable);
 }
 
+#include "web-stage.h" // 33
+
 static void install_mouse_monitor_main(void)
 {
     if (mouse_monitor_installed || !mouse_pad_enabled()) return;
@@ -1040,6 +1057,12 @@ static void install_mouse_monitor_main(void)
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(__unused NSNotification *note) {
                     set_mouse_captured_main(0);
+                }];
+    [nc addObserverForName:NSApplicationDidBecomeActiveNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(__unused NSNotification *note) {
+                    mod_nui_schedule_resync_main(mouse_window);
                 }];
     if (win) {
         [nc addObserverForName:NSWindowDidResignKeyNotification
@@ -1060,7 +1083,8 @@ static void install_mouse_monitor_main(void)
         | NSEventMaskOtherMouseDown
         | NSEventMaskOtherMouseUp
         | NSEventMaskScrollWheel
-        | NSEventMaskKeyDown;
+        | NSEventMaskKeyDown
+        | NSEventMaskKeyUp;
     if (pressure) mask |= NSEventMaskPressure;
     fprintf(stderr, "winmac_metal: mouse look monitor on (window %s, pressure %d)\n", win ? "found" : "not yet", pressure);
     [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
@@ -1090,8 +1114,13 @@ static void install_mouse_monitor_main(void)
                 (unsigned long long)n, pr, stage, mouse_captured, mouse_held);
             return event;
         }
+        if (type == NSEventTypeKeyUp) {
+            if (event.keyCode == 53) web_note_esc_main(0);
+            return event;
+        }
         if (type == NSEventTypeKeyDown) {
             unsigned short kc = event.keyCode;
+            if (kc == 53 && !event.isARepeat) web_note_esc_main(1);
             const char *layout = getenv("WINMAC_KEYMAP");
             unsigned short capture_key = layout && !strcasecmp(layout, "xbox") ? 100 : 97; // F8 or F6
             if (kc == 53 && (event.modifierFlags & NSEventModifierFlagOption)) { // Option+Esc releases capture (plain Esc opens pause menu)
@@ -1099,7 +1128,7 @@ static void install_mouse_monitor_main(void)
             } else if (kc == capture_key) {
                 if (mouse_captured) {
                     set_mouse_captured_main(0);
-                } else if (gw && gw.isKeyWindow && NSApp.isActive) {
+                } else if (gw && gw.isKeyWindow && NSApp.isActive && !web_wants_cursor()) {
                     set_mouse_captured_main(1);
                 }
             }
@@ -1124,7 +1153,7 @@ static void install_mouse_monitor_main(void)
             if (mouse_captured) {
                 if (pressure) [pressure_config() set];
                 press_down(event, 1u, pressure);
-            } else if (gw && event.window == gw && gw.isKeyWindow && NSApp.isActive) {
+            } else if (gw && event.window == gw && gw.isKeyWindow && NSApp.isActive && !web_wants_cursor()) {
                 NSView *cv = gw.contentView;
                 NSPoint pt = cv ? [cv convertPoint:event.locationInWindow fromView:nil] : NSZeroPoint;
                 if (cv && NSPointInRect(pt, cv.bounds)) {
@@ -3896,9 +3925,20 @@ static void conc_drop(u64 handle)
 
 #include "hair-exchange.h"
 
+// WINMAC_METAL_GPU_SPLIT (with WINMAC_METAL_GPU_TIMES=1): the program whose encoders are cut at each change of program, so
+// that every part of them gets its own time. `GPU_SPLIT_AT` in a pipeline's `kind` names it by its handle and makes nothing.
+#define GPU_SPLIT_AT (1ull << 37)
+static u64 gt_split_at;
+
 static NTSTATUS make_pipeline(void *p)
 {
     struct pipeline_args *a = p;
+    if (a->kind == GPU_SPLIT_AT) {
+        gt_split_at = a->handle;
+        fprintf(stderr, "winmac_metal: WINMAC_METAL_GPU_SPLIT: encoders that begin with pipeline %#llx are timed program by program\n", a->handle);
+        a->ok = 1;
+        return 0;
+    }
     only_cached = (a->kind & ONLY_CACHED) != 0;
     int warm_ir = (a->kind & WARM_IR_ONLY) != 0;
     int warm_ir_compute = (a->kind & WARM_IR_COMPUTE) != 0;
@@ -5378,7 +5418,7 @@ static id<MTLComputePipelineState> expand_rects_pipeline(int rewrite)
 
 static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
 {
-    static id<MTLComputePipelineState> made[8];
+    static id<MTLComputePipelineState> made[9];
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         // WINMAC_METAL_AMBIENT_BH: exact-centroid Barnes-Hut multipole gather (4x4 cell blocks).
@@ -5391,7 +5431,7 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
         int bhInvTheta2 = (bhMode >= 2) ? 16 : 9;
         const char *holdEarly = getenv("WINMAC_METAL_AMBIENT_HOLD_EARLY");
         BOOL useHoldEarly = (holdEarly && holdEarly[0]) ? (strcmp(holdEarly, "0") != 0) : (gpu_family == 1009 || gpu_family == 1008);
-        ambient_cells = [device newBufferWithLength:(2 * 2304 + 2 + (ambient_bh_enabled ? 4 : 2) * 144) * 16 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+        ambient_cells = [device newBufferWithLength:(2 * 2304 + 2 + 4 * 144 + 6) * 16 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
         ambient_points = [device newBufferWithLength:160 * 90 * 48 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
         if (ambient_cells) { memset(ambient_cells.contents, 0, ambient_cells.length); make_resident(ambient_cells); }
         if (ambient_points) { memset(ambient_points.contents, 0, ambient_points.length); make_resident(ambient_points); }
@@ -5432,8 +5472,8 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
         }
         id<MTLLibrary> l = [device newLibraryWithSource:[NSString stringWithUTF8String:AMBIENT_SOURCE] options:co error:&e];
         if (!l) fprintf(stderr, "winmac_metal: ambient library failed: %s\n", e.localizedDescription.UTF8String ?: "?");
-        static NSString *names[8] = {@"ambient_keep", @"ambient_mean", @"ambient_place", @"ambient_gather", @"ambient_raise", @"ambient_air", @"ambient_hold", @"ambient_hold_f"};
-        for (int i = 0; i < 8; i++) {
+        static NSString *names[9] = {@"ambient_keep", @"ambient_mean", @"ambient_place", @"ambient_gather", @"ambient_raise", @"ambient_air", @"ambient_hold", @"ambient_hold_f", @"ambient_sky"};
+        for (int i = 0; i < 9; i++) {
             id<MTLFunction> f = [l newFunctionWithName:names[i]];
             made[i] = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
             if (!made[i]) fprintf(stderr, "winmac_metal: ambient[%d] failed: %s\n", i, e.localizedDescription.UTF8String ?: "?");
@@ -5481,7 +5521,7 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
                 fprintf(stderr, "winmac_metal: ambient depth cache unavailable, using original pipelines\n");
         }
     });
-    return pass < 8 ? made[pass] : nil;
+    return pass < 9 ? made[pass] : nil;
 }
 
 // WINMAC_METAL_COPIES_IN_COMPUTE=1 (off by default; from ZverDVD's VICTORY_METAL_COPIES_IN_COMPUTE, -0.46 ms of
@@ -5636,7 +5676,13 @@ static int pull_ahead(void)
     if (on < 0) { const char *v = getenv("WINMAC_METAL_MESH_PULL_AHEAD"); on = v && strcmp(v, "1") == 0; }
     return on;
 }
-static u64 pull_ring_bytes(void) { return pull_ahead() ? 1024ull << 20 : 512ull << 20; }
+// A pass takes at most the whole ring (the pass before is drawn by then); the largest seen took 252 MiB. A Mac with 16 or
+// 18 GB, where a mission's start fills the memory, gets 384.
+static u64 pull_ring_bytes(void)
+{
+    if (pull_ahead()) return 1024ull << 20;
+    return NSProcessInfo.processInfo.physicalMemory < 20ull << 30 ? 384ull << 20 : 512ull << 20;
+}
 enum { PH_CURSOR, PH_UNITS, PH_WRAPS, PH_OVERFLOWS, PH_DRAWS, PH_GROUPS, PH_EMPTY, PH_PASS_MOST, PH_PREV_START, PH_PREV_END,
        PH_WORDS = 16 };
 static id<MTLBuffer> pull_ring_buf, pull_head_buf;
@@ -8810,15 +8856,15 @@ static NTSTATUS submit(void *p)
                 if (store_depth) ap = cached_gather;
                 if (use_depth) ap = cached_raise;
                 if (hold_cached) ap = hold_cached;
-                static const MTLSize tgs[8] = {
-                    {8, 4, 1}, {1, 1, 1}, {8, 4, 1}, {8, 2, 1}, {8, 8, 1}, {8, 8, 2}, {8, 8, 1}, {8, 8, 1}
+                static const MTLSize tgs[9] = {
+                    {8, 4, 1}, {1, 1, 1}, {8, 4, 1}, {8, 2, 1}, {8, 8, 1}, {8, 8, 2}, {8, 8, 1}, {8, 8, 1}, {1, 1, 1}
                 };
                 // The stream counts 8x8 shading tiles. Combine 4x4 of them;
                 // ambient_raise bounds-checks the last partial row and column.
                 MTLSize groups = MTLSizeMake(o[4], o[5], o[6]);
                 MTLSize threads = tgs[o[0]];
                 // Exactly one SIMD group reduces all cells. Only lane zero updates history.
-                if (o[0] == 1 && ambient_simd_mean) {
+                if ((o[0] == 1 && ambient_simd_mean) || o[0] == 8) {
                     threads.width = ap.threadExecutionWidth;
                 } else if (o[0] == 3 && ambient_bh_enabled && o[4] == 20 && o[5] == 45 && o[6] == 1 && ap.maxTotalThreadsPerThreadgroup >= 64) {
                     // 8x8 threadgroups (two 8x4 spatial SIMD groups) maximize simd_any() coherence for Barnes-Hut.
@@ -9986,6 +10032,7 @@ __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     hdr_display,
     memory_writable,
     release_batch,
+    web_call,
 };
 OBJC
 /usr/bin/clang -include "$out/winmac-family.h" -arch "$clang_arch" "$@" -O2 -g -fobjc-arc -fvisibility=hidden \
@@ -9993,7 +10040,7 @@ OBJC
     -iquote "$(dirname "$0")/../metal/bridge" \
     -Wall -Wno-unused-function -dynamiclib -install_name @rpath/winmac_metal.so -o "$so_tmp" \
     -I"$bridge" "$controller" $usb_flags -framework CoreAudio -framework GameController -framework CoreHaptics \
-    -I"$(dirname "$0")/../.." -x objective-c "$bridge_src" -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit
+    -I"$(dirname "$0")/../.." -x objective-c "$bridge_src" -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit -framework WebKit
 codesign -s "${WINE_SIGNING_IDENTITY:--}" -f "$so_tmp" 2>/dev/null || codesign -s - -f "$so_tmp" 2>/dev/null
 nm -gU "$so_tmp" | grep -q ___wine_unix_call_funcs || { echo "$so: no __wine_unix_call_funcs" >&2; exit 1; }
 mv -f "$so_tmp" "$so"
@@ -10004,7 +10051,7 @@ if [ "$clang_arch" = x86_64 ]; then
         -iquote "$(dirname "$0")/../metal/bridge" \
         -Wall -Wno-unused-function -dynamiclib -install_name @rpath/winmac_metal.dylib -o "$dylib" \
         -I"$bridge" "$controller" $usb_flags -framework CoreAudio -framework GameController -framework CoreHaptics \
-        -I"$(dirname "$0")/../.." -x objective-c "$bridge_src" -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit
+        -I"$(dirname "$0")/../.." -x objective-c "$bridge_src" -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit -framework WebKit
     codesign -s - -f "$dylib" 2>/dev/null
     nm -gU "$dylib" | grep -q ___wine_unix_call_funcs || { echo "$dylib: no __wine_unix_call_funcs" >&2; exit 1; }
 else

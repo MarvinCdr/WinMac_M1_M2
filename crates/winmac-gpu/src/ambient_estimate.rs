@@ -138,6 +138,17 @@ fn left() -> f32 {
     *SET.get_or_init(|| set::left(var("WINMAC_AMBIENT_LEFT").as_deref()))
 }
 
+/// The part of the title's own light around, by the side a surface faces, that no point has less of
+/// (`WINMAC_AMBIENT_FILL`, 0 to 1; unset: 0, off; counts within `WINMAC_AMBIENT_LEFT`, Metal only). With
+/// `WINMAC_RAYS_INDOORS` outdoors only: a room's dark corners are its own.
+fn fill() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    if crate::rays_indoors::estimate_part() <= 0.0 {
+        return 0.0;
+    }
+    *SET.get_or_init(|| set::left(var("WINMAC_AMBIENT_FILL").as_deref()).min(1.0))
+}
+
 /// The most the air scatters, as a multiple of the light around
 /// (`WINMAC_AMBIENT_AIR`, `set::air`; 0: what the title has).
 fn air_bound() -> f32 {
@@ -211,6 +222,8 @@ static LINES: AtomicU64 = AtomicU64::new(0);
 fn left_out() -> u8 {
     match probe() {
         Some(each) => set::PROBE[set::probe_step(LINES.load(Ordering::Relaxed), each)].0,
+        // The passes that gather and settle the estimate go on, so that it is ready at the door.
+        None if crate::rays_indoors::own_light() => set::NO_RAISE | set::NO_HOLD,
         None => 0,
     }
 }
@@ -653,6 +666,8 @@ fn settings(share: f32) -> set::Pass {
     if left_out() & set::NO_SHADE != 0 {
         shade[0] = 0.0;
     }
+    // Coming in after a door, the estimate binds the title's reflections little by little too.
+    let part = crate::rays_indoors::estimate_part();
     set::Pass {
         level: share,
         shade,
@@ -665,12 +680,12 @@ fn settings(share: f32) -> set::Pass {
         jump: settle().map_or(0.0, |s| s.jump),
         fresh: settle().map_or(0.0, |s| s.fresh),
         dt: 0.0,
-        held: reflect_part(),
+        held: reflect_part() / part.max(0.01),
         mix: mix(),
         sky: [0.0, 0.0, 1.0],
         floor: [0.0; 3],
         sky_size: [0, 0],
-        reflect_least: reflect_floor(),
+        reflect_least: reflect_floor() * part,
     }
 }
 
@@ -1078,9 +1093,11 @@ mod noise_tests {
     }
 }
 
-/// The Metal passes' constants: those of [`set::constants`], and [`noise_tick`] behind them.
+/// The Metal passes' constants: those of [`set::constants`], and behind them [`noise_tick`], [`fill`] and how much of the
+/// title's own light stays as it is.
 fn constants_bytes(given: &set::Pass) -> Vec<u8> {
-    set::constants(given).into_iter().chain([noise_tick()]).flat_map(u32::to_le_bytes).collect()
+    let fill = if given.most > 0.0 { fill() } else { 0.0 };
+    set::constants(given).into_iter().chain([noise_tick(), fill.to_bits(), (1.0 - crate::rays_indoors::estimate_part()).to_bits()]).flat_map(u32::to_le_bytes).collect()
 }
 
 /// Metal equivalent of [`keep`]: averages `radiance` into the 64x36 cells and
@@ -1172,6 +1189,9 @@ pub(crate) fn metal_raise(
     };
     let bytes = constants_bytes(&given);
     let dh = depth_view.map_or(0, |v| v.handle);
+    if dh != 0 && given.most > 0.0 && fill() > 0.0 {
+        stream.ambient(8, light_view.handle, dh, 0, [1, 1, 1], &bytes);
+    }
     if dh != 0 && left_out() & set::NO_GATHER == 0 {
         let rad_tex = METAL_RADIANCE.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let rad_view = rad_tex

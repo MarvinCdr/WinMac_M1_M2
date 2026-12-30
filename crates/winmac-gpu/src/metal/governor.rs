@@ -50,6 +50,17 @@
 //! run that is to behave as a Mac with less memory.
 //! `WINMAC_METAL_RESET_ROOM_MB=<MiB>` is the room a reset needs.
 //!
+//! `WINMAC_METAL_GOVERNOR_RESIDENT=1` counts as the use what the residency
+//! set holds and [`BESIDE`], not what the device has allocated ([`use_of`],
+//! HybridMac's rule, its `tight.rs`). A wrap over
+//! title memory counts in the latter at its whole length though it takes no
+//! memory: on an M2 Pro 1 GiB never written, wrapped, left the process's
+//! footprint at 4 MiB and raised the allocated size by 1,024. In a session
+//! on a 16 GB M1 Pro that was 13.0 GiB allocated of 11.8, with 8.9 resident.
+//! The resident part alone is too little: that Mac lost work with "out of
+//! memory" at 8.6 to 9.1 GiB resident, 98 to 103 % by this rule, and none in
+//! 80 minutes at 92 to 97 %.
+//!
 //! One line a minute says the budget, the target, the use and what was let
 //! go ([`line`]). It also says how much of the use is outside the residency
 //! set: title memory wrapped and not used by GPU work yet
@@ -142,6 +153,20 @@ pub(crate) fn on() -> bool {
 fn asked() -> u64 {
     static ASKED: OnceLock<u64> = OnceLock::new();
     *ASKED.get_or_init(|| bytes_of(std::env::var("WINMAC_METAL_GOVERNOR_GB").ok().as_deref(), 1 << 30))
+}
+
+/// What the device holds beside the residency set and needs all the same (upscaler, frame generation, window).
+const BESIDE: u64 = 3 << 30;
+
+/// The use the layer goes by (module comment); before the residency set
+/// holds anything, what the device has allocated.
+fn use_of(allocated: u64, resident: u64, by_resident: bool) -> u64 {
+    if by_resident && resident != 0 { resident.saturating_add(BESIDE).min(allocated) } else { allocated }
+}
+
+fn by_resident() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_METAL_GOVERNOR_RESIDENT"))
 }
 
 /// The room a reset needs.
@@ -262,9 +287,10 @@ pub(crate) fn look(frame: u64) -> bool {
         return false;
     }
     SYSTEM.store(memory.working_set, Relaxed);
-    USED.store(memory.allocated, Relaxed);
+    let used = use_of(memory.allocated, memory.resident, by_resident());
+    USED.store(used, Relaxed);
     GROWN.store(0, Relaxed);
-    let f = Figures::new(memory.working_set, memory.allocated, asked());
+    let f = Figures::new(memory.working_set, used, asked());
     said.peak = said.peak.max(f.used);
     add(LOOKS, 1);
     let over_bytes = f.over(0);
@@ -316,6 +342,9 @@ fn line(f: Figures, peak: u64, pruned: u64, counts: &[u64; COUNTS], pools: &supe
         // Nothing to say before the set holds anything.
         match pools.resident {
             0 => String::new(),
+            resident if f.used <= resident => {
+                format!(" (what is resident; {:.2} GiB are allocated)", gib(pools.allocated))
+            }
             resident => format!(
                 " ({:.2} GiB of the use is outside the residency set: counted, and nothing a pass can let go)",
                 gib(f.used.saturating_sub(resident))
@@ -388,6 +417,18 @@ mod tests {
 
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn the_use_is_what_is_resident_only_when_asked_and_known() {
+        assert_eq!(use_of(13 * GIB, 9 * GIB, false), 13 * GIB);
+        assert_eq!(use_of(13 * GIB, 9 * GIB, true), 12 * GIB);
+        assert_eq!(use_of(11 * GIB, 9 * GIB, true), 11 * GIB);
+        assert_eq!(use_of(13 * GIB, 0, true), 13 * GIB);
+        // The 16 GB M1 Pro's session ran out of memory: past the target either way. While the world loads, only by the allocated size.
+        let figures = |on| Figures::new(11_840 * MIB, use_of(13_000 * MIB, 8_900 * MIB, on), 0);
+        assert!(figures(false).over(0) > figures(true).over(0) && figures(true).over(0) > 0);
+        assert_eq!(Figures::new(11_840 * MIB, use_of(13_000 * MIB, 5_000 * MIB, true), 0).over(0), 0);
+    }
 
     #[test]
     fn the_target_is_the_budget_less_a_sixteenth_and_at_least_256_mib() {
