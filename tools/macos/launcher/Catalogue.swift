@@ -410,24 +410,24 @@ extension Settings {
     func chosen(_ key: String) -> String? { Self.optionKeys.contains(key) ? values[key] : extra[key] }
 
     /// How much ray tracing an M1 or M2 does, as one choice. nil: another lighting mode is chosen.
-    enum RayMode: String, CaseIterable { case off = "No rays", light = "Light rays", enhanced = "Enhanced", full = "Complete rays" }
+    enum RayMode: String, CaseIterable { case off = "No rays", light = "Light rays", small = "16 GB Macs", enhanced = "Enhanced", full = "Complete rays" }
     var rayMode: RayMode? {
         switch values["RAYS"] {
         case "0": .off
-        case "1": rayQuality != nil ? .enhanced : ["1", "2"].contains(values["WINMAC_MTL4_RT_M3"]) ? .full : .light
+        case "1": rayQuality.map { $0 < 10 ? .small : .enhanced } ?? (["1", "2"].contains(values["WINMAC_MTL4_RT_M3"]) ? .full : .light)
         default: nil
         }
     }
-    /// How much of the scene rays get under Enhanced, 5 to 100 (rays.sh says what each number leaves out).
+    /// How much of the scene rays get under Enhanced, 10 to 100 (rays.sh says what each number leaves out). Under 10: no scene, for 16 GB.
     var rayQuality: Int? { extra["WINMAC_RAYS_QUALITY"].flatMap { Int($0) } }
-    static let rayLevels: [(quality: Int, name: String)] = [(5, "Minimum"), (25, "Low"), (50, "Medium"), (75, "High"), (100, "Best")]
-    mutating func choose(rayQuality q: Int) { choose("WINMAC_RAYS_QUALITY", String(min(max(q, 5), 100))) }
+    static let rayLevels: [(quality: Int, name: String)] = [(10, "Minimum"), (25, "Low"), (50, "Medium"), (75, "High"), (100, "Best")]
+    mutating func choose(rayQuality q: Int) { choose("WINMAC_RAYS_QUALITY", String(min(max(q, 10), 100))) }
 
     /// Complete and Enhanced turn on the indoor sky fix with all that makes it cheaper at the same picture. The others leave those as they are.
     mutating func choose(rays mode: RayMode) {
         choose("RAYS", mode == .off ? "0" : "1")
-        choose("WINMAC_RAYS_QUALITY", mode == .enhanced ? String(rayQuality ?? 75) : nil)
-        if mode == .light { choose("WINMAC_MTL4_RT_M3", nil) }
+        choose("WINMAC_RAYS_QUALITY", mode == .small ? "9" : mode == .enhanced ? String(rayMode == .enhanced ? rayQuality ?? 75 : 75) : nil)
+        if mode == .light || mode == .small { choose("WINMAC_MTL4_RT_M3", nil) }
         guard mode == .full || mode == .enhanced else { return }
         choose("WINMAC_MTL4_RT_M3", "2")
         for key in ["WINMAC_MTL4_RT_M3_LEAN", "WINMAC_MTL4_RT_M3_SPLIT", "WINMAC_METAL_RT_FAST_BUILD"] { choose(key, "1") }

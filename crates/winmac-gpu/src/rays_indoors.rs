@@ -11,6 +11,10 @@
 //! outdoors, with no estimate. After a door the estimate comes in, and goes, over seconds ([`estimate_part`]). The scene is kept ready for rays all the time, so that a
 //! room is right from its first frame.
 //!
+//! `=4` is for a Mac without room for the scene (tools/macos/rays.sh sets it under `WINMAC_RAYS_QUALITY=10`): the other way
+//! round. No scene is built and every ray misses, so the streets have the title's own light with the whole sky in it, and the
+//! estimate takes over in rooms, where that sky would be wrong.
+//!
 //! The idea and where the title keeps the camera's room come from Florida Driving Sim (see NOTICE); apps/winmac checks the
 //! title's code there before it hands the two addresses over. Without them nothing changes: rays run everywhere.
 
@@ -57,6 +61,7 @@ pub fn asked() -> bool {
 }
 
 /// 0: off. 1: the caches' rays run on foot. 2: they miss everywhere outdoors. 3: as 2, and every other ray runs outdoors too, with no estimate.
+/// 4: no scene, the estimate in rooms only.
 fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("WINMAC_RAYS_INDOORS") {
@@ -64,10 +69,16 @@ fn mode() -> u8 {
             "1" => 1,
             "2" => 2,
             "3" => 3,
+            "4" => 4,
             _ => 0,
         },
         _ => 0,
     })
+}
+
+/// `WINMAC_RAYS_INDOORS=4`: nothing for rays to meet is built.
+pub(crate) fn no_scene() -> bool {
+    mode() == 4
 }
 
 /// Where the title keeps the interior the camera is in (a pointer, null outdoors) and its room there (an `i32`).
@@ -111,6 +122,9 @@ impl Last {
 pub(crate) fn miss(hash: &str) -> bool {
     static LAST: Last = Last(AtomicU64::new(0));
     static OUT: AtomicBool = AtomicBool::new(false);
+    if no_scene() {
+        return true;
+    }
     if !STORED.contains(&hash) {
         return rays_off();
     }
@@ -157,7 +171,12 @@ fn outdoors() -> bool {
     let in_room = is_room(inside, room);
     let out = LAST.outdoors(in_room, now_ms(), AFTER_MS);
     if SAID.swap(out, Ordering::Relaxed) != out {
-        tracing::info!(interior = inside != 0, room, "WINMAC_RAYS_INDOORS: {}", if out { "outdoors, rays stop" } else { "in a room, rays run" });
+        tracing::info!(interior = inside != 0, room, "WINMAC_RAYS_INDOORS: {}", match (no_scene(), out) {
+            (false, true) => "outdoors, rays stop",
+            (false, false) => "in a room, rays run",
+            (true, true) => "outdoors, the title's own light",
+            (true, false) => "in a room, the estimate",
+        });
     }
     out
 }
@@ -184,22 +203,26 @@ fn faded(part: f32, estimated: bool, ms: u64) -> f32 {
     if estimated { (part + ms as f32 / IN_MS).min(1.0) } else { (part - ms as f32 / OUT_MS).max(0.0) }
 }
 
-/// How much of the light is the estimate's: 1 in the streets, 0 in rooms, between them after a door. 1 without the switch.
+fn estimated(mode: u8, outdoors: bool, streets_traced: bool) -> bool {
+    if mode == 4 { !outdoors } else { outdoors && !streets_traced }
+}
+
+/// How much of the light is the estimate's: 1 in the streets, 0 in rooms (`=4`: the other way round), between them after a door. 1 without the switch.
 pub(crate) fn estimate_part() -> f32 {
     static PART: std::sync::Mutex<(f32, u64)> = std::sync::Mutex::new((0.0, 0));
     if !asked() {
         return 1.0;
     }
-    let estimated = outdoors() && !streets_traced();
+    let estimated = estimated(mode(), outdoors(), streets_traced());
     let mut part = PART.lock().unwrap_or_else(|e| e.into_inner());
     let now = now_ms();
     *part = (faded(part.0, estimated, now.saturating_sub(part.1)), now);
     part.0
 }
 
-/// Whether the rays outside the stored light miss: only once the estimate holds all the light.
+/// Whether the rays outside the stored light miss: only once the estimate holds all the light, or with no scene.
 pub(crate) fn rays_off() -> bool {
-    asked() && estimate_part() >= 1.0
+    asked() && (no_scene() || estimate_part() >= 1.0)
 }
 
 /// Whether the title's own light stands as it is: in a room, with real rays, and no estimate asked for beside them.
@@ -231,6 +254,16 @@ mod tests {
         assert_eq!([faded(1.0, false, 750), faded(0.2, false, 9000)], [0.5, 0.0]);
         assert_eq!(estimate_part(), 1.0, "all of it without the switch");
         assert!(!rays_off());
+    }
+
+    #[test]
+    fn without_a_scene_rooms_have_the_estimate_and_streets_the_titles_light() {
+        assert!(estimated(4, false, false) && !estimated(4, true, false));
+        for mode in [1, 2] {
+            assert!(!estimated(mode, false, false) && estimated(mode, true, false));
+        }
+        assert!(!estimated(3, true, true) && !estimated(3, false, true));
+        assert!(!no_scene());
     }
 
     #[test]

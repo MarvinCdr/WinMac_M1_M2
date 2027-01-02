@@ -214,23 +214,23 @@
 >
 > | Chip | GPU cores | Memory, GB | RT on | RT off |
 > |---|---|---|---|---|
-> | M1 | 8 | 16 | 13–19 / 11–16 / 9–13 / 8–13 | 13–19 / 11–16 / 10–16 / 10–15 |
-> | M1 | 7 | 16 | 12–18 / 10–15 / 8–12 / 8–12 | 12–18 / 10–15 / 10–14 / 9–14 |
-> | M1 Pro | 14 | 16 | 17–25 / 14–21 / 12–18 / 12–17 | 17–25 / 14–21 / 14–21 / 13–20 |
+> | M1 | 8 | 16 | 13–19 / 11–16 / 10–16 / 10–15 | 13–19 / 11–16 / 10–16 / 10–15 |
+> | M1 | 7 | 16 | 12–18 / 10–15 / 10–14 / 9–14 | 12–18 / 10–15 / 10–14 / 9–14 |
+> | M1 Pro | 14 | 16 | 17–25 / 14–21 / 14–21 / 13–20 | 17–25 / 14–21 / 14–21 / 13–20 |
 > | M1 Pro | 14 | 32 | 14–20 / 12–17 / 11–16 / 10–14 | 16–24 / 13–20 / 13–19 / 12–17 |
-> | M1 Pro | 16 | 16 | 18–27 / 15–23 / 13–19 / 12–19 | 18–27 / 15–23 / 15–22 / 15–21 |
+> | M1 Pro | 16 | 16 | 18–27 / 15–23 / 15–22 / 15–21 | 18–27 / 15–23 / 15–22 / 15–21 |
 > | M1 Pro | 16 | 32 | 15–22 / 12–19 / 12–17 / 10–16 | 17–25 / 15–21 / 14–21 / 13–19 |
 > | M1 Max | 24 | 32, 64 | 17–26 / 15–22 / 13–19 / 13–19 | 21–30 / 18–26 / 16–23 / 15–22 |
 > | M1 Max | 32 | 32, 64 | 20–30 / 17–25 / 15–23 / 15–22 | 24–30 / 21–30 / 19–28 / 18–26 |
 > | M1 Ultra | 48 | 64, 128 | 16–24 / 14–20 / 12–18 / 12–18 | 19–28 / 17–24 / 15–22 / 14–21 |
 > | M1 Ultra | 64 | 64, 128 | 16–24 / 14–20 / 12–18 / 12–18 | 19–28 / 17–24 / 15–22 / 14–21 |
-> | M2 | 8 | 16 | 14–20 / 12–17 / 9–14 / 9–13 | 14–20 / 12–17 / 11–16 / 10–16 |
+> | M2 | 8 | 16 | 14–20 / 12–17 / 11–16 / 10–16 | 14–20 / 12–17 / 11–16 / 10–16 |
 > | M2 | 8 | 24 | 11–17 / 10–15 / 9–14 / 9–13 | 14–20 / 12–17 / 11–16 / 10–16 |
-> | M2 | 10 | 16 | 15–23 / 13–20 / 11–16 / 10–15 | 15–23 / 13–20 / 13–19 / 12–18 |
+> | M2 | 10 | 16 | 15–23 / 13–20 / 13–19 / 12–18 | 15–23 / 13–20 / 13–19 / 12–18 |
 > | M2 | 10 | 24 | 13–19 / 11–17 / 11–16 / 10–15 | 15–23 / 13–20 / 13–19 / 12–18 |
-> | M2 Pro | 16 | 16 | 19–28 / 16–24 / 13–20 / 13–20 | 19–28 / 16–24 / 16–24 / 15–23 |
+> | M2 Pro | 16 | 16 | 19–28 / 16–24 / 16–24 / 15–23 | 19–28 / 16–24 / 16–24 / 15–23 |
 > | M2 Pro | 16 | 32 | **21–24** / **18–20** / **17–19** / **15–17** | **25–28** / **21–23** / **20–23** / **18–21** |
-> | M2 Pro | 19 | 16 | 21–30 / 18–27 / 15–22 / 15–22 | 21–30 / 18–27 / 18–26 / 17–25 |
+> | M2 Pro | 19 | 16 | 21–30 / 18–27 / 18–26 / 17–25 | 21–30 / 18–27 / 18–26 / 17–25 |
 > | M2 Pro | 19 | 32 | 17–26 / 15–22 / 14–20 / 12–18 | 20–30 / 17–25 / 17–24 / 15–22 |
 > | M2 Max | 30 | 32, 64, 96 | 21–30 / 18–26 / 16–23 / 15–23 | 25–30 / 21–30 / 19–28 / 18–27 |
 > | M2 Max | 38 | 32, 64, 96 | 24–30 / 20–29 / 18–27 / 18–26 | 28–30 / 24–30 / 22–30 / 21–30 |
@@ -242,9 +242,8 @@
 > **RT on, above 16 GB:** real rays, at the *Enhanced* quality of 100. Macs with more than 32 GB run like those with 32: the chip decides, not the memory.
 >
 > **16 GB:** macOS lets these Macs use about 11.8 GB for graphics, and the game needs nearly all of it. Close other apps.
-> - **RT off** is the steadiest choice. Held to that limit, our M2 Pro ran *Fluid* at 25 fps with 11.4 GB.
-> - **RT on, Most FPS and Fluid: light rays.** Hardly any memory for rays and as fast as RT off (25 fps here), with room light estimated from the picture. Streets look close to RT off.
-> - **RT on, Balanced and Sharp: real rays,** with softer textures. They barely fit. The *Fluid* config of 2 January used real rays, went over the limit and fell to 3 fps, as a player saw.
+> - **RT on uses a ray mode of its own,** *16 GB Macs* in *Settings → Ray tracing*. Streets get the whole sky's light, as with rays; rooms get their own light, estimated from the picture. Nothing is kept in memory for rays, and reflections of things outside the picture are missing. Real rays went over the limit here and fell to 3 fps, as a player saw.
+> - **It costs nothing here:** *Fluid* on our M2 Pro, told to stay under that limit, ran at 25.5-25.7 fps with 11.1-11.3 GB; RT off ran at 25.1-25.9 fps with 11.5 GB. On the same route 2 % of the picture was nearly black, as with real rays, against 18 % with RT off. We have not looked at rooms by day yet.
 > - Our Mac has 32 GB in all, so a real 16 GB Mac may do worse, above all in a long session. Tell us.
 >
 > That makes 272 configs: 34 Macs, four levels, with and without rays. Macs with 8 GB are not here: 16 GB is the least we support.
@@ -342,7 +341,8 @@
 > |---|---|
 > | **No rays** | The fastest. Light indoors and reflections are estimated from the picture. |
 > | **Light rays** | Rays that find nothing on M1/M2: quick, but sky-coloured rooms by day. |
-> | **Enhanced**, 5-100 % | From the look of light rays with rooms held to their own light (5) to nearly the look of complete rays (100). |
+> | **16 GB Macs** | Streets with the whole sky's light, rooms with their own light, no scene in memory. The *Configs M1-M2* for 16 GB turn it on. |
+> | **Enhanced**, 10-100 % | From real reflections with estimated light (10) to nearly the look of complete rays (100). |
 > | **Complete rays** | Everything real, with the fix above. The heaviest. |
 >
 > What Enhanced leaves out as the number falls. The last two columns are an offline test on a real street scene, near world only, not frame rates:
@@ -353,8 +353,7 @@
 > | **75 High** | under 1.3 m; bounced light also past the far world | -12 to -16 % | 97-98 % |
 > | **50 Medium** | under 3.75 m (people, furniture); light from rays is capped | -15 to -22 % | 91-96 % |
 > | **25 Low** | under 6.6 m | about -29 % | 88-89 % |
-> | **10-20** | as Low, and bounced light is an estimate; reflections stay real | not measured | not measured |
-> | **5 Minimum** | everything: no scene for rays, light is an estimate | none | none |
+> | **10-20**, 10 is *Minimum* | as Low, and bounced light is an estimate; reflections stay real | not measured | not measured |
 >
 > People and plants are also brought up to date less often: every second time, under 60 every fourth. Played only for a few minutes so far ([numbers](#measured-on-v0120-m2-pro-32-gb)), and we have not compared the levels in one place yet: tell us how rooms and reflections look on your Mac.
 >

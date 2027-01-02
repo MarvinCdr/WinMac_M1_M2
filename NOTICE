@@ -75,7 +75,8 @@ a failed file read is tried again
 (crates/winmac-hle/src/modules/dstorage.rs), memory wakes in steps of 4 MiB (crates/winmac-gpu/src/metal/memory.rs) and ray geometry
 with no triangle keeps an address (tools/metal/bridge/mtl4-cmd-state.h); a mesh's indices written once
 (crates/winmac-shader/src/emit/lower/pull_once.rs, changed: names only) and the `chain` part of crates/winmac-gpu/src/ray_skip.rs,
-whose list of programs comes from ZverDVD.
+whose list of programs comes from ZverDVD. So do the twenty-one programs added to it on 2 January 2027 (particle
+emitters, lens flares and one of decals; ZverDVD bc73a133).
 
 Included third-party material
 -----------------------------

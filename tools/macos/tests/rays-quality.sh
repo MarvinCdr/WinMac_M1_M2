@@ -18,7 +18,9 @@ check WINMAC_RAYS_QUALITY=50 "2 3.75 4 1 1 3"
 check WINMAC_RAYS_QUALITY=25 "2 6.56 4 1 1 3"
 check WINMAC_RAYS_QUALITY=20 "2 7.12 4 1 1 3 bounce"
 check WINMAC_RAYS_QUALITY=10 "2 8.25 4 1 1 3 bounce"
-check WINMAC_RAYS_QUALITY=5 "- - - - 1 3"
+check WINMAC_RAYS_QUALITY=5 "- - - - - 1.5"
+check "WINMAC_RAYS_QUALITY=9 WINMAC_RAYS_INDOORS=3" "- - - - - 1.5"
+check WINMAC_RAYS_INDOORS=4 "- - - - - 1.5"
 for bad in 0 4 101 1000 x 7x ""; do check "WINMAC_RAYS_QUALITY=$bad" "2 - - - - -"; done
 check "WINMAC_RAYS_QUALITY=50 WINMAC_RAYS_MIN_SIZE=0" "2 0 4 1 1 3"
 new() { env -i PATH=/usr/bin:/bin $1 sh -c 'd() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }; . "$0/tools/macos/rays.sh" 2>/dev/null; echo "${WINMAC_REFLECT_NEW:--}"' "$root"; }
@@ -27,4 +29,6 @@ line() { env -i PATH=/usr/bin:/bin $1 sh -c 'd() { eval "[ -n \"\${$1+x}\" ]" ||
 [ "$(line "") $(line WINMAC_MTL4_RT_M3=2) $(line "WINMAC_MTL4_RT_M3=2 WINMAC_FSR4_MTL4_INLINE=1") $(line "WINMAC_MTL4_RT_M3=2 WINMAC_RAYS_QUALITY=5")" = "- 0 1 -" ] || { echo "rays-quality.sh: FSR 4 on the wrong queue" >&2; exit 1; }
 rooms() { env -i PATH=/usr/bin:/bin WINMAC_MTL4_RT_M3=2 $1 sh -c 'd() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }; . "$0/tools/macos/rays.sh" 2>/dev/null; echo "${WINMAC_AMBIENT:--}${WINMAC_AMBIENT_LEFT:--}${WINMAC_RT_FILL:--}${WINMAC_ALPHA_LIGHT:--}"' "$root"; }
 [ "$(rooms "") $(rooms WINMAC_RAYS_INDOORS=1) $(rooms WINMAC_RAYS_INDOORS=2) $(rooms "WINMAC_RAYS_INDOORS=1 WINMAC_RAYS_QUALITY=50")" = "---- estimate3-0 estimate3-0 estimate310" ] || { echo "rays-quality.sh: rays only indoors have no light outdoors" >&2; exit 1; }
+light() { env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin WINMAC_RAYS_INDOORS=3 $1 sh -c 'd() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }; . "$0/tools/macos/rays.sh" 2>/dev/null; echo "$WINMAC_RAYS_INDOORS $((WINMAC_METAL_RT_POSITIONS_MB < 2)) ${WINMAC_AMBIENT_FILL:--}"' "$root"; }
+[ "$(light WINMAC_RAYS_QUALITY=9) $(light WINMAC_RAYS_QUALITY=10)" = "4 1 - 3 0 0.9" ] || { echo "rays-quality.sh: light rays keep a scene, or rooms the sky" >&2; exit 1; }
 echo "rays-quality.sh passed"

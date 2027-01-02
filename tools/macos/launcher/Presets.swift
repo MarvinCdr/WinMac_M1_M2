@@ -114,8 +114,8 @@ struct Preset: Identifiable {
         ("1728x1080", "balanced", false), ("1728x1080", "quality", false), ("1920x1080", "quality", false),
     ]
 
-    /// Rays without a scene to meet: what rays cost a 16 GB Mac is memory, and full ones leave no room there.
-    var lightRays: Bool { rays && mac.memory <= 16 && (level == .most || level == .fluid) }
+    /// The ray card's "16 GB Macs": what rays cost there is memory, and a scene for them leaves no room.
+    var lightRays: Bool { rays && mac.memory <= 16 }
 
     /// `wide`: a 16:9 screen; a MacBook's is taller. `fsr`: FSR 4 is installed.
     func switches(wide: Bool, fsr: Bool) -> [String: String] {
@@ -151,7 +151,7 @@ struct Preset: Identifiable {
                        "WINMAC_MTL4_RT_M3_SPLIT": "1", "WINMAC_METAL_RT_FAST_BUILD": "1", "WINMAC_METAL_INIT_PROBE_RAYS": "1", "WINMAC_RAY_OWN_LANES": "1"]) { a, _ in a }
             if lightRays {
                 out["WINMAC_RAYS_QUALITY"] = "9"
-                for key in ["WINMAC_MTL4_RT_M3", "WINMAC_MTL4_RT_M3_LEAN", "WINMAC_MTL4_RT_M3_SPLIT"] { out[key] = nil }
+                for key in ["WINMAC_RAYS_INDOORS", "WINMAC_MTL4_RT_M3", "WINMAC_MTL4_RT_M3_LEAN", "WINMAC_MTL4_RT_M3_SPLIT"] { out[key] = nil }
             }
         }
         if mac.memory <= 24 { out["WINMAC_MEMORY_SAVER"] = level == .most && mac.memory <= 16 ? "fps" : "balanced" } else {
@@ -162,7 +162,6 @@ struct Preset: Identifiable {
             out["WINMAC_SET"] = "16gb"
             // macOS lets these Macs use 11.84 GiB of graphics memory. Without these, rays took 11.9 to 12.4 and the game fell to 3 fps.
             if rays { out.merge(["WINMAC_KEPT_MIPS_MB": "128", "WINMAC_METAL_BUF_HEAP_MB": "32", "WINMAC_STREAM_BUDGET": "3200"]) { _, b in b } }
-            if rays && !lightRays { out["WINMAC_METAL_MAX_TEX_DIM"] = "512" }
         }
         return out
     }
@@ -171,8 +170,7 @@ struct Preset: Identifiable {
     var warning: String? {
         guard mac.memory <= 16 else { return nil }
         if !rays { return "Takes about 11.4 GB of the 11.8 that macOS lets a 16 GB Mac use for graphics. Close other apps." }
-        return lightRays ? "Light rays: room light is estimated, and streets look close to RT off. Full rays hardly fit in 16 GB."
-            : "Full rays barely fit in 16 GB, with softer textures, and a long session may not. If it falls to a few fps, use Fluid or RT off."
+        return "Uses the ray tracing made for 16 GB: streets with the whole sky's light, rooms with their own light from the picture. Close other apps."
     }
 }
 

@@ -33,9 +33,17 @@ pub struct Defaults {
 pub fn built_in() -> Defaults {
     Defaults {
         uav_size_level0: Some("07f451a14b13fecb".into()),
+        // From the second line on (ZverDVD bc73a133): fourteen particle emitters, whose first thread writes how many to emit
+        // while the other half already reads it (puffs of smoke in random places), then the particles' visibility, five of
+        // the lens flares and one of decals, of the same shape.
         halves_whole_wave_lds: Some(
             "03e3e26783a5799b,fd8393c7f4e0e3da,7168dd781ca7efb9,d2b169b82f67ec5b,edb8e66237fc38e6,049459e0c78e0d50,\
-             11276d0c8bbe180a"
+             11276d0c8bbe180a,\
+             06cf47dbd76827cd,18d957e62926ed3e,407eca669212d400,57f1b81de55c2842,5e3dd99e0f067aee,7842e2ce8ccd9280,\
+             9662515112a3f961,9fe711566bec0d0a,a40ae27594631121,a9761e33d7cbe220,ae0deeafe219c15c,c9074ed53445fd20,\
+             cd5aaf9ca7c2d8ee,df3cf10a274e26ca,\
+             369cbe906ea72764,1e39de85388c6540,b208a056b297b48d,7c4002c5baa28f33,647443e8b7b68415,119ee96f602f1668,\
+             b96880482a17f632"
                 .into(),
         ),
         no_depth_write: None,
@@ -106,7 +114,7 @@ mod tests {
         let hashes = |v: &Option<String>| v.as_deref().unwrap().split(',').all(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(hashes(&d.uav_size_level0) && hashes(&d.halves_whole_wave_lds));
         assert_eq!(d.no_depth_write, None);
-        assert_eq!(d.halves_whole_wave_lds.unwrap().split(',').count(), 7);
+        assert_eq!(d.halves_whole_wave_lds.unwrap().split(',').count(), 28);
         let back = crate::texback::parse(d.texture_back.as_deref()).unwrap();
         // What `1` stands for (the water's kinds), and the phone camera's photo.
         assert!(crate::texback::parse(Some("1")).unwrap().iter().all(|kind| back.contains(kind)));

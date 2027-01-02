@@ -23,7 +23,7 @@ import Foundation
             for (preset, s) in zip(set, applied) {
                 all += 1
                 if RealFPS.of(s, on: mac).measured { measured += 1; check(chip.name == "M2 Pro" && cores == 16 && memory == 32, "\(preset.name) is not measured") }
-                check((preset.switches(wide: wide, fsr: fsr)["WINMAC_METAL_MAX_TEX_DIM"] == "512") == (rays && memory <= 16 && !preset.lightRays), "\(preset.name): full rays on 16 GB need the smaller textures, and nothing else does")
+                check((s.rayMode == .small) == (rays && memory <= 16), "\(preset.name): the 16 GB rays are for 16 GB Macs, and for all of those")
                 check(s.chosen("WINMAC_MTL4_RT_M3") == (rays && !preset.lightRays ? "2" : nil), "\(preset.name): the wrong kind of rays")
                 let odd = preset.switches(wide: wide, fsr: fsr).filter { !ConfigMapping.shareable($0.key) || !SwitchLine.safeValue($0.value) }
                 check(odd.isEmpty, "\(preset.name) holds what nobody can share: \(odd)")

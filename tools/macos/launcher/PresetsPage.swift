@@ -7,7 +7,7 @@ private let ember = Color(red: 1, green: 0.55, blue: 0.24)
 struct PresetsPage: View {
     @ObservedObject var s: Session
     @State private var mac = PresetMac.here ?? PresetMac(chip: "M2 Pro", memory: 32)
-    @State private var rays = (PresetMac.here?.memory ?? 32) > 16
+    @State private var rays = true
     @State private var wide = ScreenShape.wide
     @State private var saved = SavedConfigs().items
     @State private var name = ""

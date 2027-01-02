@@ -150,7 +150,7 @@ private struct RayQuality: View {
                 Spacer(minLength: 16)
                 Text("\(now)%").monospacedDigit().foregroundStyle(.secondary)
             }
-            Slider(value: Binding(get: { Double(now) }, set: { moving = Int($0.rounded()) }), in: 5...100, step: 5)
+            Slider(value: Binding(get: { Double(now) }, set: { moving = Int($0.rounded()) }), in: 10...100, step: 5)
                 .labelsHidden().accessibilityLabel("Ray quality").accessibilityValue("\(now) percent")
             HStack(spacing: 8) {
                 ForEach(Settings.rayLevels, id: \.quality) { level in
@@ -187,13 +187,13 @@ private struct RayFixCard<Rows: View>: View {
         switch s.settings.rayMode {
         case .off: "The fastest. Light indoors and reflections are estimated from the picture."
         case .light: "Faster than complete rays, but on an M1 or M2 the rays find nothing: by day, sky light gets into rooms and tints them."
+        case .small: "Made for 16 GB of memory: as fast as no rays. Streets get the whole sky's light, as with rays, and rooms get their own light from the picture. Reflections of things outside the picture are missing."
         case .enhanced:
             switch s.settings.rayQuality ?? 75 {
             case 80...: "Made to look like complete rays for less work: only small objects are missing from reflections, and moving people are brought up to date for rays every second time."
             case 60...: "Real rays for rooms, streets and reflections. Bounced light leaves out the far world. Under 70, people and other things their size are left out of reflections."
             case 25...: "Rays meet buildings and other large things only. People and furniture are missing from reflections, and from 50 down light in rooms is held close to an estimate from the picture."
-            case 10...: "Reflections still come from the real scene, buildings mostly. Bounced light is an estimate from the picture."
-            default: "The look of light rays with rooms held to their own light: no scene for rays, everything is an estimate from the picture."
+            default: "Reflections still come from the real scene, buildings mostly. Bounced light is an estimate from the picture."
             }
         case .full: "Rays find the real scene, so light indoors and reflections are right. The heaviest choice: these chips have no hardware for rays."
         case nil: "Another lighting mode is chosen in Picture. Pick one here to change it."

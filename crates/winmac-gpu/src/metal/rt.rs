@@ -2135,7 +2135,11 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
 /// [`record_jobs`] with the names this call asks for a compacted size (`WINMAC_METAL_RT_STREAM_OPT`):
 /// a build named there gets its size slot written even where it does not allow compaction.
 fn record_jobs_with_asks(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydrate: bool, asked: &[u64]) -> Vec<Kept> {
-    let (jobs, keep_keys) = keep_split(jobs, rehydrate);
+    let (mut jobs, keep_keys) = keep_split(jobs, rehydrate);
+    if crate::rays_indoors::no_scene() {
+        // Bottom levels with no triangle: nothing is decoded, copied or built for them.
+        jobs.iter_mut().filter(|j| !j.top).for_each(|j| j.geometries.clear());
+    }
     let mut kept = Vec::new();
     // Title memory that is no longer mapped when the list is submitted resolves to this
     // buffer (`memory::resolve`); the library builds a geometry that names it with no

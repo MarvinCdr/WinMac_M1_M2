@@ -30,7 +30,11 @@ d WINMAC_METAL_RT_ORDERED 1
 # The positions' pool: 512 MiB on Macs with 24 GB or more, 256 MiB below. At full crowd, traffic and draw scale a
 # city drive peaked at 276 MiB (#250, M4 Max 36 GB): 256 refused 141 copies, frames took 106-261 ms for minutes and
 # interiors went black on return; 512 refused none. The Series X profile also passes 256 (#230, ~360 MiB peak).
-if [ "$(sysctl -n hw.memsize 2> /dev/null || echo 0)" -ge 25769803776 ]; then
+# With no scene (WINMAC_RAYS_QUALITY under 10, WINMAC_RAYS_INDOORS=4) nothing is copied there.
+case "${WINMAC_RAYS_QUALITY:-}" in [5-9]) export WINMAC_RAYS_INDOORS=4 ;; esac
+if [ "${WINMAC_RAYS_INDOORS:-}" = 4 ]; then
+  d WINMAC_METAL_RT_POSITIONS_MB 1
+elif [ "$(sysctl -n hw.memsize 2> /dev/null || echo 0)" -ge 25769803776 ]; then
   d WINMAC_METAL_RT_POSITIONS_MB 512
 else
   d WINMAC_METAL_RT_POSITIONS_MB 256
@@ -87,7 +91,7 @@ if [ -n "${WINMAC_REFLECT_MOST:-}" ]; then d WINMAC_REFLECT_NEW 1; fi
 # there, 3.75 m at 50, 8.25 m at 10; past 10 m walls go and rays see the sky), and from 55 down what bends is brought up to date every fourth time; from 75 down bounced
 # light leaves out the far world; from 50 down light that rays bring in is held to three times the picture's estimate, for a
 # room that lost a wall; from 20 down bounced light is that estimate alone (its rays meet nothing) and reflections, glass and the
-# sun's shadows keep the scene; under 10 no scene is built, as with light rays, and rooms keep the estimate. A switch set by
+# sun's shadows keep the scene; under 10 no scene is built: WINMAC_RAYS_INDOORS=4. A switch set by
 # itself wins.
 rays_quality="${WINMAC_RAYS_QUALITY:-}"
 case "$rays_quality" in
@@ -106,7 +110,7 @@ if [ -n "$rays_quality" ]; then
     # The irradiance cache's gather and its shadows, and the primary probes. Without WINMAC_RT_FILL's hold this darkens rooms (above).
     if [ "$rays_quality" -le 20 ]; then d WINMAC_RAY_EMPTY_PROGRAMS b58eb3ca6ee46427,f607780aa8e502d0,3592426e3e9142d8; fi
   fi
-  if [ "$rays_quality" -le 50 ]; then
+  if [ "$rays_quality" -le 50 ] && [ "$rays_quality" -ge 10 ]; then
     d WINMAC_RT_FILL 1
     d WINMAC_AMBIENT_LEFT 3
     d WINMAC_AMBIENT_SETTLE 1500,50
@@ -125,6 +129,9 @@ case "${WINMAC_MTL4_RT_M3:-}" in 1|2) d WINMAC_FSR4_MTL4_INLINE 0 ;; esac
 # WINMAC_AMBIENT_FILL gives those places what surfaces that face the same way have. The light volume of smoke, fog and
 # glass is cleared there, as with no rays: rays that miss fill it with open sky, and smoke in the shade was white.
 case "${WINMAC_RAYS_INDOORS:-0}" in
+  # No scene: the streets have the title's own light with the whole sky, rooms the estimate alone, which holds that sky back.
+  4) unset WINMAC_MTL4_RT_M3; export WINMAC_AMBIENT=estimate; d WINMAC_ALPHA_LIGHT 0
+    d WINMAC_AMBIENT_LEFT 1.5; d WINMAC_AMBIENT_REFLECT 0.5; d WINMAC_AMBIENT_SETTLE 1500,50 ;;
   1|2|3) export WINMAC_AMBIENT=estimate; d WINMAC_ALPHA_LIGHT 0
     d WINMAC_AMBIENT_LEFT 3; d WINMAC_AMBIENT_FILL 0.9; d WINMAC_AMBIENT_SETTLE 1500,50 ;;
 esac
