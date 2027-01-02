@@ -568,10 +568,10 @@ mod tests {
             let expected_flags: u64;
             #[cfg(target_arch = "x86_64")]
             std::arch::asm!("xor eax, eax", "pushfq", "pop {f}", out("eax") _, f = lateout(reg) expected_flags);
-            // The same five flags as a comparison of equals leaves.
+            // ZF and PF, as a zero result leaves them.
             #[cfg(target_arch = "arm64ec")]
             {
-                expected_flags = crate::rewrite::tests::compare_flags(0, 0);
+                expected_flags = 0x44;
             }
             assert_eq!(out[5] & 0x8d5, expected_flags & 0x8d5, "EFLAGS exact to xor eax, eax");
 

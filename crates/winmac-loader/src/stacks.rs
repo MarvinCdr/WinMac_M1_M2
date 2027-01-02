@@ -340,6 +340,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_arch = "arm64ec", ignore = "the thread's own frames are ARM64, which the walk does not follow")]
     fn another_threads_stack_unwinds_to_its_start() {
         let (tx, rx) = std::sync::mpsc::channel();
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();

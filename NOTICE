@@ -70,7 +70,8 @@ tgsm_spill.rs and typed_fuse.rs (WinMac pull requests #742 and #785).
 After its tight.rs and tight-memory.h: how the memory in use is counted (crates/winmac-gpu/src/metal/governor.rs) and
 tools/metal/bridge/slot-room.h.
 A reference of the title's that is given back once only (apps/winmac/src/references.rs, changed: on by itself).
-By way of Hayt (dartersfloss), https://github.com/dartersfloss/hayt: a failed file read is tried again
+By way of Hayt (dartersfloss), https://github.com/dartersfloss/hayt: ray structures are built in full again after a GPU error;
+a failed file read is tried again
 (crates/winmac-hle/src/modules/dstorage.rs), memory wakes in steps of 4 MiB (crates/winmac-gpu/src/metal/memory.rs) and ray geometry
 with no triangle keeps an address (tools/metal/bridge/mtl4-cmd-state.h); a mesh's indices written once
 (crates/winmac-shader/src/emit/lower/pull_once.rs, changed: names only) and the `chain` part of crates/winmac-gpu/src/ray_skip.rs,
@@ -168,6 +169,9 @@ choice of what a 16 GB Mac holds back (tools/macos/memory-saver.sh); which place
 "Darner" (recompdev/tequila, GPL-3.0-or-later).
 Sixteen fixes of the title's own faults (apps/winmac/src/stability: WINMAC_STABILITY), from Florida Driving Sim v1.6.6,
 there after PengVIn (Panzanella, GPL-3.0-or-later).
+Four more there (apps/winmac/src/stability/four_more.rs) and five reads through a null address
+(crates/winmac-loader/src/empty_reads.rs: WINMAC_EMPTY_READS), from its v1.6.9, there after "Tequila", "Clancy" and "Coroq"
+(GPL-3.0-or-later).
 Which lighting and reflection programs keep their bounds checks (crates/winmac-gpu/src/pipeline/metal.rs:
 WINMAC_METAL_BOUNDS_FOR).
 Rays only in rooms (crates/winmac-gpu/src/rays_indoors.rs, apps/winmac/src/camera_room.rs: WINMAC_RAYS_INDOORS): the idea

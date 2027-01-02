@@ -425,12 +425,12 @@ mod tests {
             fb_fn as *const () as usize,
         );
         let stub_addr =
-            super::host::place_near_code(cont_fn as *const () as usize, &stub).expect("stub");
+            super::super::host::place_near_code(cont_fn as *const () as usize, &stub).expect("stub");
         // Wrapper: `push rsi; mov rsi, rcx; sub rsp, 0x20; call stub; add rsp, 0x20; pop rsi; ret`
         let mut wrap = vec![0x56, 0x48, 0x89, 0xCE, 0x48, 0x83, 0xEC, 0x20, 0x48, 0xB8];
         wrap.extend_from_slice(&(stub_addr as u64).to_le_bytes());
         wrap.extend_from_slice(&[0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x20, 0x5E, 0xC3]);
-        let wrap_addr = super::host::place_near_code(stub_addr, &wrap).expect("wrap");
+        let wrap_addr = super::super::host::place_near_code(stub_addr, &wrap).expect("wrap");
         // SAFETY: wrapper follows Win64 ABI and preserves callee-saved `rsi`.
         let run: unsafe extern "system" fn(*const FakeState) -> u32 =
             unsafe { std::mem::transmute(wrap_addr) };

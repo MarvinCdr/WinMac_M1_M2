@@ -256,7 +256,7 @@ mod tests {
         };
         let mut pool_global: *mut SyntheticPool = &mut pool;
         let stub = publish_slot_stub((&raw mut pool_global) as usize);
-        let addr = super::host::place_near_code(publish_slot_stub as *const () as usize, &stub)
+        let addr = super::super::host::place_near_code(publish_slot_stub as *const () as usize, &stub)
             .expect("near executable stub");
         // SAFETY: `publish_slot_stub` uses Win64 ABI `(rcx: *mut u64, rdx: u64)`.
         let run: unsafe extern "system" fn(*mut u64, u64) = unsafe { std::mem::transmute(addr) };

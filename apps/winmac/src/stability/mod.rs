@@ -21,6 +21,7 @@
 //! - `leg_ik_bound`: legs solved for somebody whose physics has gone.
 //! - `secmo_colliders`: a table of colliders for hair and cloth read after its memory was given back.
 //! - `skeleton_bone_lookup`: a bone looked for in a skeleton that has gone.
+//! - `release_lists`, `wheel_contacts`, `stream_refused`, `drawn_beside`: see `four_more`.
 //!
 //! Left out: their `entity_lookup` and watchdog (we have our own), and the loaders' part of `job_contexts`
 //! (`title_guards`' `LOADS`).
@@ -28,6 +29,7 @@
 mod async_job_pool;
 mod build;
 mod ccd_pair_lookup;
+mod four_more;
 mod game;
 #[cfg(windows)]
 mod host;
@@ -301,11 +303,15 @@ pub unsafe fn install(base: usize, size: usize) {
         ("leg_ik_bound", leg_ik_bound::install(base, mapped, p.leg_ik_bound)),
         ("secmo_colliders", secmo_colliders::install(base, mapped, p.secmo_colliders)),
         ("skeleton_bone_lookup", skeleton_bone_lookup::install(base, mapped, p.skeleton_bone_lookup)),
+        ("release_lists", four_more::release_lists(base, mapped)),
+        ("wheel_contacts", four_more::wheel_contacts(base, mapped)),
+        ("stream_refused", four_more::stream_refused(base, mapped)),
+        ("drawn_beside", four_more::drawn_beside(base, mapped)),
     ]
     .into_iter()
     .filter_map(|(name, done)| done.then_some(name))
     .collect();
-    println!("stability      {} of 16 fixes placed: {}", placed.len(), placed.join(" "));
+    println!("stability      {} of 20 fixes placed: {}", placed.len(), placed.join(" "));
 }
 
 #[cfg(test)]

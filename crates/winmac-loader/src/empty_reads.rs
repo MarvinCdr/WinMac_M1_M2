@@ -1,4 +1,4 @@
-//! `WINMAC_EMPTY_READS=1` (off by default): reads through a null address that end the title, answered where the title goes
+//! `WINMAC_EMPTY_READS` (on unless `0`): reads through a null address that end the title, answered where the title goes
 //! on from them soundly. For the supported build only, ported from earlier GPL-3.0-or-later projects (see NOTICE).
 //!
 //! Two kinds, both only at the addresses listed here, only for a read, and only below [`NOTHING_IS_MAPPED_BELOW`], where no
@@ -9,8 +9,8 @@
 //!   something that is not there yet, or no longer. The read gives 0, as if the memory were there and empty. The engine's own
 //!   state is not touched by any of them: the value goes to the script and nowhere else. For an element of a list the title
 //!   reads the list's length first and has a way for "no such element", which a length of 0 takes.
-//! - **A search with nothing to look at** ([`NOTHING_FOUND`]). Three functions go through the results of a query, or the
-//!   model of an object, and read them without a look at whether there are any. Each has an end for "nothing found", and that
+//! - **A search with nothing to look at** ([`NOTHING_FOUND`]). Functions go through the results of a query, the
+//!   model of an object or a road junction, and read them without a look at whether there are any. Each has an end for "nothing found", and that
 //!   end is taken.
 //!
 //! What is left to end the run as before: writes, a script's copy of a whole block, its calls through a null address, and
@@ -117,7 +117,7 @@ struct Search {
     callers: Option<(usize, &'static [usize])>,
 }
 
-const NOTHING_FOUND: [Search; 5] = [
+const NOTHING_FOUND: [Search; 10] = [
     // Whether an object fits a query, asked for each hit of an explosion or a
     // shot: the object's model is not in, so its parts cannot be gone through.
     // The end answers "does not fit"; its four callers go on with the next hit.
@@ -174,6 +174,56 @@ const NOTHING_FOUND: [Search; 5] = [
         end_code: &[0x89, 0xc7, 0xeb, 0x7f],
         callers: None,
     },
+    // From here on places Florida Driving Sim found (464f833). A part of an object that is not there: the next one.
+    // mov edx, [rax+58h] | inc ebp; cmp r12d, ebp; jne
+    Search {
+        at: 0xf4_e711,
+        code: &[0x8b, 0x50, 0x58],
+        field: 0x58,
+        end: 0xf4_e887,
+        end_code: &[0xff, 0xc5, 0x41, 0x39, 0xec, 0x0f, 0x85],
+        callers: None,
+    },
+    // The way into a road junction, asked for four times while the title works out when a vehicle gets there, and not there.
+    // The first goes on where it goes without a junction.
+    // vdivss xmm0, xmm0, [rax+8Ch] | vsubss xmm0, xmm6, [rdi+3Ch]
+    Search {
+        at: 0x4f4_a401,
+        code: &[0xc5, 0xfa, 0x5e, 0x80, 0x8c, 0x00, 0x00, 0x00],
+        field: 0x8c,
+        end: 0x4f4_a419,
+        end_code: &[0xc5, 0xca, 0x5c, 0x47, 0x3c],
+        callers: None,
+    },
+    // Two of a loop that give "no" for an answer.
+    // vsubss xmm6, xmm6, [rax+8Ch] | xor eax, eax; jmp
+    Search {
+        at: 0x4f4_a598,
+        code: &[0xc5, 0xca, 0x5c, 0xb0, 0x8c, 0x00, 0x00, 0x00],
+        field: 0x8c,
+        end: 0x4f4_a4a3,
+        end_code: &[0x31, 0xc0, 0xeb, 0x88],
+        callers: None,
+    },
+    // vdivss xmm0, xmm0, [rax+8Ch] | the same
+    Search {
+        at: 0x4f4_a5bb,
+        code: &[0xc5, 0xfa, 0x5e, 0x80, 0x8c, 0x00, 0x00, 0x00],
+        field: 0x8c,
+        end: 0x4f4_a4a3,
+        end_code: &[0x31, 0xc0, 0xeb, 0x88],
+        callers: None,
+    },
+    // And the one that goes on as where there is no junction.
+    // vmovss xmm0, [rax+8Ch] | mov al, 1; jmp
+    Search {
+        at: 0x4f4_a603,
+        code: &[0xc5, 0xfa, 0x10, 0x80, 0x8c, 0x00, 0x00, 0x00],
+        field: 0x8c,
+        end: 0x4f4_a742,
+        end_code: &[0xb0, 0x01, 0xe9],
+        callers: None,
+    },
 ];
 
 /// What the thread goes on with behind a script's read.
@@ -202,10 +252,10 @@ static IMAGE: OnceLock<Image> = OnceLock::new();
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
 
 fn wanted(value: Option<&str>) -> bool {
-    matches!(value.map(str::trim), Some("1" | "on" | "true" | "yes"))
+    value.is_none_or(|v| v.trim() != "0")
 }
 
-/// Answers the reads from now on in the image of `size` bytes mapped at `base`; nothing without the switch, or where one of
+/// Answers the reads from now on in the image of `size` bytes mapped at `base`; nothing with the switch at 0, or where one of
 /// the places holds other code. Call before the title runs.
 ///
 /// # Safety
@@ -474,7 +524,7 @@ mod tests {
     fn other_code_at_any_place_leaves_the_title_alone() {
         let mut places: Vec<usize> = SCRIPT_READS.iter().flat_map(|(_, at)| at.iter().copied()).collect();
         places.extend(NOTHING_FOUND.iter().flat_map(|s| [s.at, s.end]));
-        assert_eq!(places.len(), 49 + 10);
+        assert_eq!(places.len(), 49 + 2 * NOTHING_FOUND.len());
         for other in places {
             assert_eq!(Image::with(BASE, |rva, _| rva != other).err(), Some(other), "{other:#x}");
         }
@@ -550,6 +600,10 @@ mod tests {
                 let placed: extern "system" fn(*mut [u64; 4]) = std::mem::transmute(start);
                 let mut words = [registers[0], registers[1], registers[2], 0];
                 placed(&mut words);
+                // PF and AF, which no branch behind these reads looks at: CrossArch does not take them back from a changed context.
+                if cfg!(target_arch = "arm64ec") {
+                    words[3] &= !0x14;
+                }
                 words
             }
         };
@@ -605,12 +659,9 @@ mod tests {
     }
 
     #[test]
-    fn off_unless_asked_for() {
-        for (value, on) in [(None, false), (Some("0"), false), (Some("1"), true)] {
+    fn on_unless_0() {
+        for (value, on) in [(None, true), (Some("0"), false), (Some("1"), true)] {
             assert_eq!(wanted(value), on, "{value:?}");
         }
-        // SAFETY: without the switch, which no test sets, the image is not looked at.
-        unsafe { install(0x10, usize::MAX) };
-        assert!(IMAGE.get().is_none());
     }
 }

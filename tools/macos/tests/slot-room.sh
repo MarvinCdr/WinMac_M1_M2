@@ -49,6 +49,10 @@ static void run(int n)
 int main(void)
 {
     @autoreleasepool {
+        u64 last = 0;                                           // WINMAC_METAL_SLOT_TRIM: every so often, however full
+        assert(!slot_room_due(0, 15, 1, &last) && !slot_room_due(0, 15, 15, &last) && slot_room_due(0, 15, 16, &last) && !slot_room_due(0, 15, 17, &last));
+        last = 0;
+        assert(!slot_room_due(0, 0, 1ull << 60, &last));        // unset: never
         device = MTLCreateSystemDefaultDevice();
         if (![device supportsFamily:MTLGPUFamilyMetal4]) { puts("slot-room.sh: SKIPPED, no Metal 4"); return 0; }
         NSError *err = nil;

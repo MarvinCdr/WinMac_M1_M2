@@ -90,6 +90,8 @@ pub(crate) struct Object {
     pub(crate) size: u64,
     /// The list segment that builds it (or copies into it) has been handed to the GPU's queue.
     submitted: std::sync::atomic::AtomicBool,
+    /// How many GPU errors there had been when its last full build was recorded: after another one it may not have been built.
+    errors: AtomicU64,
     /// Mutation epoch for static top-level build skipping.
     mutated_epoch: AtomicU64,
 }
@@ -108,6 +110,7 @@ impl Object {
             id: made.resource_id,
             size,
             submitted: std::sync::atomic::AtomicBool::new(false),
+            errors: AtomicU64::new(0),
             mutated_epoch: AtomicU64::new(next_blas_epoch()),
         })
     }
@@ -2374,7 +2377,9 @@ fn record_jobs_with_asks(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydra
         let mut side = standing.as_ref().and_then(|s| s.side.clone()).filter(|_| ordered);
         // Stage 3: an update where the structure stands, built to be refitted, of the same geometries.
         let shape: Vec<_> = words.iter().map(layout).collect();
-        let eligible = job.flags & 0x20 != 0 && standing.as_ref().is_some_and(|s| s.usage & 1 != 0 && s.shape == shape);
+        // After a GPU error what stands may never have been built (from Hayt 1ee0011): it is built in full again.
+        let eligible = job.flags & 0x20 != 0
+            && standing.as_ref().is_some_and(|s| s.usage & 1 != 0 && s.shape == shape && s.object.errors.load(Ordering::Relaxed) == m.errors());
         let previous = standing.as_ref().map_or(0, |s| s.updates);
         let refresh = eligible && refresh_due(job.dest, previous, refresh_interval());
         let refit = eligible && !refresh;
@@ -2462,6 +2467,7 @@ fn record_jobs_with_asks(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydra
                 stream.build_bottom(object.handle, desc.usage | RT_REFIT, desc.refit_scratch.max(256), unmapped, &words);
             } else {
                 stream.build_bottom(object.handle, desc.usage, desc.scratch, unmapped, &words);
+                object.errors.store(m.errors(), Ordering::Relaxed);
             }
             object.bump_epoch();
             for (operand, at, len) in fixes {

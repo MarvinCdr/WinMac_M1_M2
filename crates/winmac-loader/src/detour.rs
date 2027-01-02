@@ -198,11 +198,12 @@ pub unsafe fn detour(
 }
 
 /// The 32-bit displacement that takes a five-byte jump or call at `target`
-/// to `hook`: to the hook itself where it is in reach, else to a relay
+/// to `hook`: to the hook itself where it is in reach (never under ARM64EC), else to a relay
 /// (`jmp [rip+0]; <hook>`) in a page of ours near `target`.
 fn reach(target: usize, hook: usize) -> Result<i32, DetourError> {
     let aim = |to: usize| i32::try_from(to as i64 - (target + 5) as i64).ok();
-    if let Some(jump) = aim(hook) {
+    // CrossArch enters ARM64 code from a relay's indirect jump; a direct one into it faults.
+    if let Some(jump) = aim(hook).filter(|_| !cfg!(target_arch = "arm64ec")) {
         return Ok(jump);
     }
     let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());

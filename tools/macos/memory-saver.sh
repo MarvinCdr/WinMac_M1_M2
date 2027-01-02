@@ -10,7 +10,7 @@ case "${WINMAC_MEMORY_SAVER:-0}" in
     d WINMAC_METAL_GOVERNOR_RESIDENT 1
     d WINMAC_KEPT_MIPS_MB 320;         d WINMAC_DSTORAGE_MEMCACHE_MB 128
     d WINMAC_SPILL_SHADERS 1;          d WINMAC_LEAN_SHADERS 1
-    d WINMAC_IDLE_TEXTURE_MEMORY 60
+    d WINMAC_IDLE_TEXTURE_MEMORY 60;   d WINMAC_METAL_SLOT_TRIM 60
     if [ "$WINMAC_MEMORY_SAVER" = fps ]; then
       d WINMAC_METAL_MAX_TEX_DIM 512
       at_most() { export "$1=$(awk -v now="$(printenv "$1")" -v most="$2" 'BEGIN { print (now == "" || now + 0 > most + 0) ? most : now }')"; }

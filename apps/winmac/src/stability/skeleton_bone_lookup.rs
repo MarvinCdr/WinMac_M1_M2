@@ -274,10 +274,10 @@ mod tests {
         let cont_code: [u8; 3] = [0x89, 0xC8, 0xC3]; // mov eax, ecx; ret
         let skip_code: [u8; 6] = [0xB8, 0xEF, 0xBE, 0xAD, 0xDE, 0xC3]; // mov eax, 0xDEADBEEF; ret
         let anchor = bone_lookup_guard_stub as *const () as usize;
-        let cont_addr = super::host::place_near_code(anchor, &cont_code).expect("cont");
-        let skip_addr = super::host::place_near_code(anchor, &skip_code).expect("skip");
+        let cont_addr = super::super::host::place_near_code(anchor, &cont_code).expect("cont");
+        let skip_addr = super::super::host::place_near_code(anchor, &skip_code).expect("skip");
         let stub = bone_lookup_guard_stub(cont_addr, skip_addr);
-        let stub_addr = super::host::place_near_code(anchor, &stub).expect("stub");
+        let stub_addr = super::super::host::place_near_code(anchor, &stub).expect("stub");
 
         // Wrapper `(rcx = skeleton, edx = bone_index) -> eax`:
         // `call r8` decrements `rsp` by 8, so `[rsp_inside + 0x74]` maps to
@@ -294,7 +294,7 @@ mod tests {
             0x48, 0x81, 0xC4, 0x98, 0x00, 0x00, 0x00, // add rsp, 0x98
             0xC3, // ret
         ]);
-        let wrap_addr = super::host::place_near_code(stub_addr, &wrap).expect("wrap");
+        let wrap_addr = super::super::host::place_near_code(stub_addr, &wrap).expect("wrap");
         // SAFETY: wrapper follows Win64 ABI and forwards into verified near stub.
         let run: unsafe extern "system" fn(*const FakeSkeleton, i32) -> u32 =
             unsafe { std::mem::transmute(wrap_addr) };

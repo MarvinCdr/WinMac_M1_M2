@@ -1002,7 +1002,7 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     if unsafe { crate::parachute_guard::recover(&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
-    // A script's read through a null address (`WINMAC_EMPTY_READS=1`).
+    // A script's read through a null address (`WINMAC_EMPTY_READS`).
     // SAFETY: the system passes valid exception and context records.
     if unsafe { crate::empty_reads::answer(&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION

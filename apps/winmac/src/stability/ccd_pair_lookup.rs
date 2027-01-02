@@ -402,14 +402,14 @@ mod tests {
             epi_path as *const () as usize,
         );
         let stub_addr =
-            super::host::place_near_code(ok_path as *const () as usize, &stub).expect("place stub");
+            super::super::host::place_near_code(ok_path as *const () as usize, &stub).expect("place stub");
         // Wrapper: `push rsi; mov rsi, rdx; call stub_with_ret; pop rsi; ret`
         // Simpler: `push rsi; mov rsi, rdx; sub rsp, 0x20; call stub; add rsp, 0x20; pop rsi; ret`
         let mut wrap = vec![0x56, 0x48, 0x89, 0xD6, 0x48, 0x83, 0xEC, 0x20];
         wrap.extend_from_slice(&[0x48, 0xB8]);
         wrap.extend_from_slice(&(stub_addr as u64).to_le_bytes());
         wrap.extend_from_slice(&[0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x20, 0x5E, 0xC3]);
-        let wrap_addr = super::host::place_near_code(stub_addr, &wrap).expect("place wrap");
+        let wrap_addr = super::super::host::place_near_code(stub_addr, &wrap).expect("place wrap");
         // SAFETY: Win64 fn `(rcx = handle, rdx = fake_ph_level)` -> `eax`.
         let run: unsafe extern "system" fn(u32, *const u8) -> u32 =
             unsafe { std::mem::transmute(wrap_addr) };

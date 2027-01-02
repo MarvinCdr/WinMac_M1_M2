@@ -32,11 +32,11 @@ struct PresetMac: Equatable {
 
     /// Speed against the M2 Pro with 16 cores that the numbers below come from. Twice the cores are not twice the
     /// frames: 0.55 is what the same game build gave other players from M2 to M2 Max (MetalWatch, December 2026), where an
-    /// Ultra was no faster than a Max.
+    /// Ultra was slower than a Max: 14.7 against 19 to 24 for M1, 21 against 22 to 26.5 for M2.
     var speed: Double {
         let m1 = chip.hasPrefix("M1")
         let used = Double(min(cores, m1 ? 32 : 38)) * (m1 ? 0.9 : 1)
-        return pow(used / 16, 0.55)
+        return pow(used / 16, 0.55) * (chip.hasSuffix("Ultra") ? 0.8 : 1)
     }
 }
 
@@ -72,7 +72,8 @@ struct RealFPS: Equatable {
         let size = (settings.values["WINMAC_OUTPUT"] ?? "1920x1080"), sides = size.split(separator: "x").compactMap { Double($0) }
         let scale = scale(settings.values[renderQuality.id]), fsr = settings.fsrMode != nil
         let points = sides.count == 2 ? sides[0] * sides[1] * scale * scale : 1920 * 1080 * scale * scale
-        let rays = settings.values["RAYS"] == "1", light = (settings.values["WINMAC_DRAW_SCALE"].flatMap(Double.init) ?? 1) <= 0.3
+        // Under 10 no scene is built for rays: as fast as RT off (25.3 and 25.4 fps).
+        let rays = settings.values["RAYS"] == "1" && (settings.rayQuality ?? 100) >= 10, light = (settings.values["WINMAC_DRAW_SCALE"].flatMap(Double.init) ?? 1) <= 0.3
         let run = (rays ? runs : noRays)["\(size) \(Int((scale * 100).rounded())) \(fsr ? "fsr" : "metalfx")\(light ? " light" : "")"]
         var ms = run ?? (frame(points: points, fsr: fsr) - (light ? lightSaves : 0)) * (rays ? 1 : noRaysShare)
         let usual = !rays || settings.values["WINMAC_RAYS_INDOORS"] == "3"
@@ -82,8 +83,9 @@ struct RealFPS: Equatable {
         let mean = 1000 / ms * mac.speed
         let limit = settings.values["WINMAC_FRAME_RATE"].flatMap(Double.init) ?? 30
         let measured = run != nil && usual && pulls && mac == PresetMac(chip: "M2 Pro", memory: 32)
-        let most = min(mean * (measured ? 1.03 : 1.05), limit)
-        let least = min(mean * (measured ? 0.93 : mac.memory <= 16 ? 0.78 : 0.85), limit)
+        // An estimate reaches down towards what players of other ports saw on that chip, and never up past the line.
+        let most = min(mean * (measured ? 1.03 : 1), limit)
+        let least = min(mean * (measured ? 0.93 : 0.7), limit)
         return RealFPS(low: Int(least.rounded(.down)), high: Int(most.rounded()), measured: measured)
     }
 }
@@ -94,8 +96,8 @@ struct Preset: Identifiable {
         case most = "Most FPS", fluid = "Fluid", balanced = "Balanced", sharp = "Sharp"
         var about: String {
             switch self {
-            case .most: "Gives up picture for speed: smaller, fewer people and cars, seen less far. RT on keeps real rays in the streets and indoors."
-            case .fluid: "Fast, with every ray of Enhanced that the street keeps."
+            case .most: "Gives up picture for speed: smaller, fewer people and cars, seen less far."
+            case .fluid: "Fast and clear. The one to start with."
             case .balanced: "Between speed and sharpness."
             case .sharp: "The sharpest picture this chip carries."
             }
@@ -112,10 +114,16 @@ struct Preset: Identifiable {
         ("1728x1080", "balanced", false), ("1728x1080", "quality", false), ("1920x1080", "quality", false),
     ]
 
+    /// Rays without a scene to meet: what rays cost a 16 GB Mac is memory, and full ones leave no room there.
+    var lightRays: Bool { rays && mac.memory <= 16 && (level == .most || level == .fluid) }
+
     /// `wide`: a 16:9 screen; a MacBook's is taller. `fsr`: FSR 4 is installed.
     func switches(wide: Bool, fsr: Bool) -> [String: String] {
         let first = mac.chip.hasSuffix("Max") || mac.chip.hasSuffix("Ultra") ? 3 : mac.chip.hasSuffix("Pro") ? (mac.memory <= 16 ? 1 : 2) : 0
-        let step = Self.steps[first + Level.allCases.firstIndex(of: level)!]
+        var step = Self.steps[first + Level.allCases.firstIndex(of: level)!]
+        // 1728x1080 took 12.8 GiB without rays, and macOS lets a 16 GB Mac use 11.84.
+        if first == 1 && level == .balanced { step = ("1280x720", "62%", true) }
+        if first == 1 && level == .sharp { step = ("1664x936", "50%", true) }
         var out = [
             "WINMAC_OUTPUT": wide ? step.output.replacingOccurrences(of: "1728", with: "1920") : step.output, "WINMAC_UPSCALER_MODE": step.mode,
             "WINMAC_METALFX_FG": "0", "WINMAC_METAL_PRESENT_FILTER": "edge", "WINMAC_METALFX_TEMPORAL_CLAMP": "1",
@@ -141,17 +149,31 @@ struct Preset: Identifiable {
         if rays {
             out.merge(["WINMAC_RAYS_INDOORS": "3", "WINMAC_RAYS_QUALITY": level == .most ? "75" : "100", "WINMAC_MTL4_RT_M3": "2", "WINMAC_MTL4_RT_M3_LEAN": "1",
                        "WINMAC_MTL4_RT_M3_SPLIT": "1", "WINMAC_METAL_RT_FAST_BUILD": "1", "WINMAC_METAL_INIT_PROBE_RAYS": "1", "WINMAC_RAY_OWN_LANES": "1"]) { a, _ in a }
+            if lightRays {
+                out["WINMAC_RAYS_QUALITY"] = "9"
+                for key in ["WINMAC_MTL4_RT_M3", "WINMAC_MTL4_RT_M3_LEAN", "WINMAC_MTL4_RT_M3_SPLIT"] { out[key] = nil }
+            }
         }
         if mac.memory <= 24 { out["WINMAC_MEMORY_SAVER"] = level == .most && mac.memory <= 16 ? "fps" : "balanced" } else {
             out["WINMAC_KEPT_MIPS_MB"] = "1024"
             if rays { out["WINMAC_METAL_RT_KEEP_MB"] = "512" }
         }
-        if mac.memory <= 16 { out["WINMAC_SET"] = "16gb" }
+        if mac.memory <= 16 {
+            out["WINMAC_SET"] = "16gb"
+            // macOS lets these Macs use 11.84 GiB of graphics memory. Without these, rays took 11.9 to 12.4 and the game fell to 3 fps.
+            if rays { out.merge(["WINMAC_KEPT_MIPS_MB": "128", "WINMAC_METAL_BUF_HEAP_MB": "32", "WINMAC_STREAM_BUDGET": "3200"]) { _, b in b } }
+            if rays && !lightRays { out["WINMAC_METAL_MAX_TEX_DIM"] = "512" }
+        }
         return out
     }
 
     /// What to know before using it here.
-    var warning: String? { rays && mac.memory <= 16 ? "Rays need about 1 GB more. On 16 GB, RT off is the steadier choice." : nil }
+    var warning: String? {
+        guard mac.memory <= 16 else { return nil }
+        if !rays { return "Takes about 11.4 GB of the 11.8 that macOS lets a 16 GB Mac use for graphics. Close other apps." }
+        return lightRays ? "Light rays: room light is estimated, and streets look close to RT off. Full rays hardly fit in 16 GB."
+            : "Full rays barely fit in 16 GB, with softer textures, and a long session may not. If it falls to a few fps, use Fluid or RT off."
+    }
 }
 
 /// The text a player sends to another: a line to read, then the switches. Pasting it back skips the first line.

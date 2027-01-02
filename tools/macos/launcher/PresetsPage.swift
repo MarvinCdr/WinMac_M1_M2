@@ -7,7 +7,7 @@ private let ember = Color(red: 1, green: 0.55, blue: 0.24)
 struct PresetsPage: View {
     @ObservedObject var s: Session
     @State private var mac = PresetMac.here ?? PresetMac(chip: "M2 Pro", memory: 32)
-    @State private var rays = true
+    @State private var rays = (PresetMac.here?.memory ?? 32) > 16
     @State private var wide = ScreenShape.wide
     @State private var saved = SavedConfigs().items
     @State private var name = ""
@@ -24,6 +24,10 @@ struct PresetsPage: View {
             now
             title("Ready-made", "Balanced for a clear picture at steady speed. Your controls, mods, game and folders stay as they are.")
             pickers
+            if !s.settings.wineArm64 {
+                Text("You play with Rosetta 2. These frame rates were measured with the native ARM64 engine, and a config does not switch it: do that on the page M1-M2.")
+                    .font(.callout).foregroundStyle(warning).wraps()
+            }
             LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(Preset.Level.allCases, id: \.self) { ready(Preset(level: $0, mac: mac, rays: rays)) }
             }

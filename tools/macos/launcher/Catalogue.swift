@@ -275,7 +275,7 @@ struct Advice {
         a("SUBRENDER_WORKERS", nil, .unknown, .unknown, .unknown, "ZverDVD uses one for each performance core. Not compared here."),
         a("METAL_NULL_GUARD", "1", .yes, .yes, .unknown, "Our sessions with Faster meshes had it on, without graphics errors. It costs no speed we could see."),
         a("TITLE_GUARDS", "1", .maybe, .maybe, .maybe, "Repairs five faults in the game itself. Checked against the game’s code. On by itself."),
-        a("STABILITY", "1", .maybe, .maybe, .maybe, "Fixes found by Florida Driving Sim and PengVIn. On an M2 Pro all sixteen go in and the speed stays the same. They do not depend on the chip. On by itself."),
+        a("STABILITY", "1", .maybe, .maybe, .maybe, "Fixes found by Florida Driving Sim and PengVIn. On an M2 Pro all twenty go in and the speed stays the same. They do not depend on the chip. On by itself."),
         a("MTL4_PRESENT_WHEN_DONE", "1", .maybe, .yes, .unknown, "After it, 12 minutes without the 4-second freezes of the session before. One pause on entering the world was still seen with 6.5x frame generation."),
         a("METAL_DRAWABLE", "game", .unknown, .unknown, .unknown, "Only matters in full screen. Not measured."),
         // Memory and loading

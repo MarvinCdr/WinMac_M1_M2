@@ -871,7 +871,7 @@ pub fn run(
         // And one that gives a reference back twice (`WINMAC_REFERENCE_FIX`; on unless `0`).
         crate::references::install(image.base());
         crate::camera_room::install(image.base(), image.info().size_of_image as usize);
-        // Sixteen more, after the ones above, whose places it then leaves alone (`WINMAC_STABILITY`; on unless `0`).
+        // Twenty more, after the ones above, whose places it then leaves alone (`WINMAC_STABILITY`; on unless `0`).
         crate::stability::install(image.base(), image.info().size_of_image as usize);
     }
     // Opt-in: less contention on the title's lock, job queue and frame allocator (`WINMAC_SPIN_FIXES=1`).
@@ -948,7 +948,7 @@ pub fn run(
     );
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { winmac_loader::stale_jobs::install(image.base(), constants) };
-    // Scripts' reads through a null address give 0 (`WINMAC_EMPTY_READS=1`).
+    // Scripts' reads through a null address give 0 (`WINMAC_EMPTY_READS`; on unless `0`).
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { winmac_loader::empty_reads::install(image.base(), image.info().size_of_image as usize) };
     // Two stops in the texture streaming (`WINMAC_MIP_GUARDS=1`; the other half is in `crate::mips`).

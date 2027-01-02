@@ -822,9 +822,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
     dispatch_semaphore_t _mid_sem = mtl4_sem[_mid_slot]; \
     NSMutableArray *_mid_ret = cb_retain; cb_retain = nil; \
     NSMutableArray *_mid_unres = unres_list; unres_list = nil; \
-    if (rt_m3) { \
-        /* WINMAC_MTL4_RT_M3: the submission's own scratch buffers (made when the pools were all in flight) serve the \
-           command buffers after this one too: they leave the residency set with the last, not with this one. */ \
+    { \
+        /* The submission's own scratch buffers (made when the pools were all in flight) serve the command buffers after \
+           this one too, with rays or without: they leave the residency set with the last, not with this one. */ \
         id<MTLBuffer> _keep[2] = { scratch_used_slot < 0 ? scratch : nil, rt_used_slot < 0 ? rt_scratch : nil }; \
         for (int _k = 0; _k < 2; _k++) { \
             if (!_keep[_k] || ![_mid_unres containsObject:_keep[_k]]) continue; \

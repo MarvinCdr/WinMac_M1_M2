@@ -99,7 +99,7 @@
 > | 1664 × 936, 50 %, every ray in the streets too | 15.9 | 12 |
 > | 1920 × 1080, 42 %, every ray in the streets too | 15.4 | 12 |
 >
-> - **Stability fixes** (`WINMAC_STABILITY`, on by itself on every Mac, `0` turns them off; *Settings → More FPS*): sixteen repairs for faults in the game's own code, taken from Florida Driving Sim and PengVIn (GPL-3.0). They cost no speed on our route. We have not seen one of these crashes ourselves, so we cannot say how many they stop.
+> - **Stability fixes** (`WINMAC_STABILITY`, on by itself on every Mac, `0` turns them off; *Settings → More FPS*): twenty repairs for faults in the game's own code, taken from Florida Driving Sim and PengVIn (GPL-3.0). They cost no speed on our route. We have not seen one of these crashes ourselves, so we cannot say how many they stop.
 > - **Game crash guards** are on by themselves and now repair five faults in place of three.
 > - **One more crash of the game itself** is repaired (`WINMAC_REFERENCE_FIX`, on by itself): two threads that cleared the same person or car away at once gave one entry back twice. From [HybridMac](https://github.com/TheHandsomeShr3k/HybridMac) (GPL-3.0), whose author made it happen on purpose; we have not seen it here.
 > - **Start and loading:** three repairs in the ARM64 Wine, among them one for a start that hangs with nothing on the screen, and upstream fixes still waiting to be merged there (#883, #908, #914, #917, #918, #922 and others).
@@ -205,8 +205,8 @@
 >
 > | Level | What it is |
 > |---|---|
-> | **Most FPS** | Gives up picture for speed: smaller, fewer people and cars, seen less far. With RT on it keeps real rays, in the street too |
-> | **Fluid** | The one to start with: clear, with the rays of *Enhanced* at 100 |
+> | **Most FPS** | Gives up picture for speed: smaller, fewer people and cars, seen less far |
+> | **Fluid** | The one to start with: fast and clear |
 > | **Balanced** | Sharper, a little slower |
 > | **Sharp** | The sharpest this chip carries |
 >
@@ -214,30 +214,40 @@
 >
 > | Chip | GPU cores | Memory, GB | RT on | RT off |
 > |---|---|---|---|---|
-> | M1 | 8 | 16 | 12–17 / 10–15 / 10–14 / 9–13 | 14–20 / 12–17 / 12–16 / 11–15 |
-> | M1 | 7 | 16 | 11–16 / 10–14 / 9–13 / 9–12 | 13–18 / 11–16 / 11–15 / 10–14 |
-> | M1 Pro | 14 | 16 | 16–22 / 14–19 / 13–18 / 12–17 | 19–26 / 16–22 / 15–21 / 15–20 |
-> | M1 Pro | 14 | 32 | 17–21 / 14–18 / 13–17 / 12–15 | 20–25 / 16–21 / 16–20 / 14–18 |
-> | M1 Pro | 16 | 16 | 17–24 / 15–20 / 14–19 / 13–18 | 20–28 / 17–24 / 16–23 / 16–22 |
-> | M1 Pro | 16 | 32 | 18–23 / 15–19 / 14–18 / 13–16 | 21–27 / 18–23 / 17–22 / 15–20 |
-> | M1 Max | 24 | 32, 64 | 21–27 / 18–23 / 16–20 / 16–20 | 25–30 / 22–27 / 19–25 / 18–23 |
-> | M1 Max | 32 | 32, 64 | 25–30 / 21–27 / 19–24 / 18–23 | 29–30 / 25–30 / 23–29 / 22–27 |
-> | M1 Ultra | 48 | 64, 128 | 25–30 / 21–27 / 19–24 / 18–23 | 29–30 / 25–30 / 23–29 / 22–27 |
-> | M1 Ultra | 64 | 64, 128 | 25–30 / 21–27 / 19–24 / 18–23 | 29–30 / 25–30 / 23–29 / 22–27 |
-> | M2 | 8 | 16 | 13–18 / 11–15 / 10–15 / 10–14 | 15–21 / 13–18 / 12–17 / 12–16 |
-> | M2 | 8 | 24 | 14–18 / 12–15 / 11–15 / 11–14 | 17–21 / 14–18 / 14–17 / 13–16 |
-> | M2 | 10 | 16 | 15–20 / 12–17 / 12–17 / 11–16 | 17–24 / 15–21 / 14–20 / 13–18 |
-> | M2 | 10 | 24 | 16–20 / 14–17 / 13–17 / 12–16 | 19–24 / 16–21 / 15–20 / 14–18 |
-> | M2 Pro | 16 | 16 | 18–25 / 16–22 / 15–21 / 14–19 | 22–30 / 18–25 / 17–24 / 17–23 |
+> | M1 | 8 | 16 | 13–19 / 11–16 / 9–13 / 8–13 | 13–19 / 11–16 / 10–16 / 10–15 |
+> | M1 | 7 | 16 | 12–18 / 10–15 / 8–12 / 8–12 | 12–18 / 10–15 / 10–14 / 9–14 |
+> | M1 Pro | 14 | 16 | 17–25 / 14–21 / 12–18 / 12–17 | 17–25 / 14–21 / 14–21 / 13–20 |
+> | M1 Pro | 14 | 32 | 14–20 / 12–17 / 11–16 / 10–14 | 16–24 / 13–20 / 13–19 / 12–17 |
+> | M1 Pro | 16 | 16 | 18–27 / 15–23 / 13–19 / 12–19 | 18–27 / 15–23 / 15–22 / 15–21 |
+> | M1 Pro | 16 | 32 | 15–22 / 12–19 / 12–17 / 10–16 | 17–25 / 15–21 / 14–21 / 13–19 |
+> | M1 Max | 24 | 32, 64 | 17–26 / 15–22 / 13–19 / 13–19 | 21–30 / 18–26 / 16–23 / 15–22 |
+> | M1 Max | 32 | 32, 64 | 20–30 / 17–25 / 15–23 / 15–22 | 24–30 / 21–30 / 19–28 / 18–26 |
+> | M1 Ultra | 48 | 64, 128 | 16–24 / 14–20 / 12–18 / 12–18 | 19–28 / 17–24 / 15–22 / 14–21 |
+> | M1 Ultra | 64 | 64, 128 | 16–24 / 14–20 / 12–18 / 12–18 | 19–28 / 17–24 / 15–22 / 14–21 |
+> | M2 | 8 | 16 | 14–20 / 12–17 / 9–14 / 9–13 | 14–20 / 12–17 / 11–16 / 10–16 |
+> | M2 | 8 | 24 | 11–17 / 10–15 / 9–14 / 9–13 | 14–20 / 12–17 / 11–16 / 10–16 |
+> | M2 | 10 | 16 | 15–23 / 13–20 / 11–16 / 10–15 | 15–23 / 13–20 / 13–19 / 12–18 |
+> | M2 | 10 | 24 | 13–19 / 11–17 / 11–16 / 10–15 | 15–23 / 13–20 / 13–19 / 12–18 |
+> | M2 Pro | 16 | 16 | 19–28 / 16–24 / 13–20 / 13–20 | 19–28 / 16–24 / 16–24 / 15–23 |
 > | M2 Pro | 16 | 32 | **21–24** / **18–20** / **17–19** / **15–17** | **25–28** / **21–23** / **20–23** / **18–21** |
-> | M2 Pro | 19 | 16 | 20–28 / 17–24 / 16–23 / 15–21 | 24–30 / 20–28 / 19–26 / 18–26 |
-> | M2 Pro | 19 | 32 | 21–27 / 18–23 / 17–21 / 15–19 | 25–30 / 21–26 / 20–26 / 18–23 |
-> | M2 Max | 30 | 32, 64, 96 | 26–30 / 21–27 / 19–25 / 19–24 | 30 / 26–30 / 23–30 / 22–28 |
-> | M2 Max | 38 | 32, 64, 96 | 29–30 / 25–30 / 22–28 / 21–27 | 30 / 30 / 27–30 / 25–30 |
-> | M2 Ultra | 60 | 64, 128, 192 | 29–30 / 25–30 / 22–28 / 21–27 | 30 / 30 / 27–30 / 25–30 |
-> | M2 Ultra | 76 | 64, 128, 192 | 29–30 / 25–30 / 22–28 / 21–27 | 30 / 30 / 27–30 / 25–30 |
+> | M2 Pro | 19 | 16 | 21–30 / 18–27 / 15–22 / 15–22 | 21–30 / 18–27 / 18–26 / 17–25 |
+> | M2 Pro | 19 | 32 | 17–26 / 15–22 / 14–20 / 12–18 | 20–30 / 17–25 / 17–24 / 15–22 |
+> | M2 Max | 30 | 32, 64, 96 | 21–30 / 18–26 / 16–23 / 15–23 | 25–30 / 21–30 / 19–28 / 18–27 |
+> | M2 Max | 38 | 32, 64, 96 | 24–30 / 20–29 / 18–27 / 18–26 | 28–30 / 24–30 / 22–30 / 21–30 |
+> | M2 Ultra | 60 | 64, 128, 192 | 19–28 / 16–24 / 14–21 / 14–21 | 23–30 / 19–28 / 17–26 / 16–24 |
+> | M2 Ultra | 76 | 64, 128, 192 | 19–28 / 16–24 / 14–21 / 14–21 | 23–30 / 19–28 / 17–26 / 16–24 |
 >
-> Estimates take the M2 Pro's runs and scale them by GPU cores (a chip with twice the cores gives about 1.5 times the frames in other players' results). Nobody has checked them on those Macs: tell us yours. Busy places, rooms and fast turns go lower. On 16 GB, *RT off* is the steadier choice: on our M2 Pro the 16 GB *Fluid* config took up to 11.4 GB of graphics memory with RT off and 12.4 with RT on, and macOS lets a 16 GB Mac use about 11.8 (the 32 GB config took 13.4). Macs with more than 32 GB run like those with 32: the chip decides, not the memory. That makes 272 configs: 34 Macs, four levels, with and without rays. Macs with 8 GB are not here: 16 GB is the least we support.
+> Estimates take the M2 Pro's runs and scale them by GPU cores. Players of other ports report that twice the cores give about 1.5 times the frames, and that an Ultra is slower than a Max; the low end of each range allows for that. Nobody has checked these numbers on those Macs: tell us yours. Busy places, rooms and fast turns go lower. They are for the native ARM64 engine, not for Rosetta 2.
+>
+> **RT on, above 16 GB:** real rays, at the *Enhanced* quality of 100. Macs with more than 32 GB run like those with 32: the chip decides, not the memory.
+>
+> **16 GB:** macOS lets these Macs use about 11.8 GB for graphics, and the game needs nearly all of it. Close other apps.
+> - **RT off** is the steadiest choice. Held to that limit, our M2 Pro ran *Fluid* at 25 fps with 11.4 GB.
+> - **RT on, Most FPS and Fluid: light rays.** Hardly any memory for rays and as fast as RT off (25 fps here), with room light estimated from the picture. Streets look close to RT off.
+> - **RT on, Balanced and Sharp: real rays,** with softer textures. They barely fit. The *Fluid* config of 2 January used real rays, went over the limit and fell to 3 fps, as a player saw.
+> - Our Mac has 32 GB in all, so a real 16 GB Mac may do worse, above all in a long session. Tell us.
+>
+> That makes 272 configs: 34 Macs, four levels, with and without rays. Macs with 8 GB are not here: 16 GB is the least we support.
 >
 > Every one of these choices is also a switch of its own in *Settings*: take more picture away, or put it back, one thing at a time.
 >

@@ -224,7 +224,7 @@ let m2Options = [
     Option("TITLE_GUARDS", "Game crash guards", "1:On|0:Off",
            "Repairs five faults in the game’s own code that can close it.", def: "On"),
     Option("STABILITY", "More game crash fixes", "1:On|0:Off",
-           "Repairs up to sixteen more places in the game’s own code where it can crash or hang.", def: "On"),
+           "Repairs up to twenty more places in the game’s own code where it can crash or hang.", def: "On"),
     Option("MEMORY_SAVER", "Memory saver", "balanced:Balanced|fps:Most FPS|0:Off",
            "Balanced: large textures are a step smaller, unused ones are let go and less is kept. Most FPS: smaller still, and fewer people and cars, seen less far. Ray tracing stays as it is.", def: "Off"),
     Option("SHADER_CLEAN_PASSES", "Shader clean-up", "223:All (M4/M5 default)|31:Basic (M1/M2 default)",
