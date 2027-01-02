@@ -32,7 +32,7 @@
 //!
 //! `WINMAC_SCREEN_PASS_EARLY=1` starts them when the title creates them,
 //! during loading, not only those an earlier run drew with: on a first
-//! drive the frame that first draws one waited up to 0.5 s for it.
+//! drive the frame that first draws one waits for it.
 //!
 //! shortcut: the budget and the worker count are guesses; a pass the title
 //! runs once whose pipeline takes longer than the budget is still lost.

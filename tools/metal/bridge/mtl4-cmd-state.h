@@ -12,7 +12,9 @@ enum {
     MTL4_CMD_RING = 32,
     MTL4_COMP_RING = 64,
     MTL4_FAULT_RING = 16,
-    GT4_POOL_MAX = 20,
+    GT4_LEGACY_MAX = 20,
+    // Timing only. On M5 Pro Metal refuses a 33rd timestamp heap.
+    GT4_POOL_MAX = 32,
     GT4_HEAVY_RESERVE = 8,
 };
 
@@ -21,6 +23,7 @@ static _Atomic int mtl4_gpu_halted = 0;
 static _Atomic int mtl4_post_fault_bar = 0;
 
 static __strong id mtl4_queue;
+static __strong id mtl4_ray_queue; // ray-queue.h, nil without it
 static id<MTLSharedEvent> mtl4_xev;
 static _Atomic u64 mtl4_xval = 0;
 // Counts the presents that are done. An event of its own: the main queue signals `mtl4_xev` too, and a present handed over
@@ -410,6 +413,7 @@ static void mtl4_release_residency_on_halt(void)
     if (residency) {
         if (@available(macOS 26.0, *)) {
             if (mtl4_queue && !detach_on()) [(id<MTL4CommandQueue>)mtl4_queue removeResidencySet:residency];
+            if (mtl4_ray_queue && !detach_on()) [(id<MTL4CommandQueue>)mtl4_ray_queue removeResidencySet:residency];
         }
         if (mtl4_detach_disp_residency_fn) mtl4_detach_disp_residency_fn();
         if (@available(macOS 15.0, *)) {
@@ -422,6 +426,37 @@ static void mtl4_release_residency_on_halt(void)
     os_unfair_lock_unlock(&residency_lock);
 }
 
+// Opt-in GPU-only inter-CB sync on Metal 4 K_DRAIN without a CPU wait (WINMAC_DRAIN_GPU=shared).
+// Off by default. Metal 3 K_DRAIN already orders split command buffers on its single queue
+// without a CPU wait when o[0] == 0, so this switch applies to the Metal 4 command path only.
+static id<MTLSharedEvent> mtl4_drain_ev;
+static _Atomic u64 mtl4_drain_ev_seq;
+static os_unfair_lock mtl4_drain_ev_lock = OS_UNFAIR_LOCK_INIT;
+static void mtl4_drain_wake_all(void)
+{
+    if (!mtl4_drain_ev) return;
+    u64 seq = atomic_load_explicit(&mtl4_drain_ev_seq, memory_order_acquire);
+    if (!seq) return;
+    os_unfair_lock_lock(&mtl4_drain_ev_lock);
+    if (mtl4_drain_ev.signaledValue < seq) mtl4_drain_ev.signaledValue = seq;
+    os_unfair_lock_unlock(&mtl4_drain_ev_lock);
+}
+static int drain_gpu_shared_env(const char *v)
+{
+    return v && (strcmp(v, "shared") == 0 || strcmp(v, "1") == 0);
+}
+static int drain_gpu_shared_enabled(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("WINMAC_DRAIN_GPU");
+        cached = drain_gpu_shared_env(v);
+        if (cached)
+            fprintf(stderr, "winmac_metal: Metal 4 K_DRAIN GPU-only MTLSharedEvent sync active (WINMAC_DRAIN_GPU=%s)\n", v);
+    }
+    return cached;
+}
+
 static void mtl4_wake_all_waiters(void)
 {
     u64 serial = atomic_load_explicit(&mtl4_last_serial_pub, memory_order_acquire);
@@ -431,7 +466,7 @@ static void mtl4_wake_all_waiters(void)
     mtl4_rt_m3_release(atomic_load_explicit(&mtl4_rt_m3_val, memory_order_acquire));
     u64 shown = atomic_load_explicit(&mtl4_disp_val, memory_order_acquire);
     if (mtl4_disp_ev && shown > mtl4_disp_ev.signaledValue) mtl4_disp_ev.signaledValue = shown;
-    drain_shared_wake_all();
+    mtl4_drain_wake_all();
     if (completion_word && serial > 0) {
         u64 seen = atomic_load(completion_word);
         while (seen < serial && !atomic_compare_exchange_weak(completion_word, &seen, serial)) {}
@@ -478,6 +513,7 @@ static void mtl4_sync_before_fx(id<MTL4CommandBuffer> cb) API_AVAILABLE(macos(26
     mtl4_rfence_armed = 0;
 }
 
+#include "queue-gate.h"
 #include "mtl4-lifeline.h"
 
 // Keep the first diagnostic for each replacement even if the old queue exhausted
@@ -494,6 +530,8 @@ static int mtl4_first_replacement_fault(int is_disp, uint32_t gen)
     return 0;
 }
 
+static void rs_note_error(void); // ray-start.h
+
 static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSError *err) API_AVAILABLE(macos(26.0))
 {
     if (!err) return 0;
@@ -501,12 +539,24 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
     uint32_t cur_gen = is_disp
         ? m4q_epoch(M4Q_SCREEN)
         : m4q_epoch(M4Q_MAIN);
+    fm_failed(residency, &residency_lock);
+    // A victim counts for nothing that follows, but the log says that it was one: a fault may have victims alone, and then nobody of ours made it. What a queue still had when it was given up fails with it. That is no
+    // news and no fault, so nothing is told of it, but to who looks for one (fault-map.h).
+    const long told_as = mtl4_iogpu_err_code(err, 0);
+    const int given_up = qgen != 0 && qgen < cur_gen;
+    if (given_up ? fm_on() : told_as == 5) {
+        static _Atomic int quiet;
+        const int so_far = atomic_fetch_add(&quiet, 1) + 1;
+        if (so_far <= 64) fprintf(stderr, "winmac_metal: mtl4 %s serial %llu failed %s (iogpu=%ld, %d of these so far)\n", where ?: "?", serial,
+                                  told_as == 5 ? "as the victim of another order's fault" : "on a queue that was given up already", told_as, so_far);
+    }
     if (qgen != 0 && qgen < cur_gen) return 0;
     uint32_t arm_gen = qgen ? qgen : cur_gen;
     long code = (long)err.code;
     long iogpu = mtl4_iogpu_err_code(err, 0);
     // Innocent victim of an earlier fault does not count toward halt budget.
     if (iogpu == 5) return 0;
+    rs_note_error();
 
     u64 logged = atomic_fetch_add(&mtl4_fault_logged, 1);
     int first = cur_gen > 1 && m4q_notes_on() && mtl4_first_replacement_fault(is_disp, cur_gen);
@@ -574,7 +624,7 @@ static int mtl4_wait_sem(dispatch_semaphore_t sem, const char *where)
     if (m4q_revive_on() && limit > M4Q_STALL_NS) limit = M4Q_STALL_NS;
     do {
         if (atomic_load(&mtl4_gpu_halted)) return 0;
-        if (!dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC))) return 1;
+        if (!dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC))) { qg_settled(); return 1; }
         if (m4q_due(M4Q_MAIN) || m4q_due(M4Q_SCREEN)) return 0;
     } while (now_ns() - began < limit);
     // No error came. The main queue goes first: the display queue may only be waiting for it.
@@ -653,6 +703,7 @@ static void mtl4_slow_note(const char *where, u64 commit_ns, double ks, double k
 {
     // Only the Metal 3 queue's buffers bring kernel times, and commit_timed counts those.
     if (ct_on() && ks <= 0 && gs > 0 && ge > gs) gap_note((double)commit_ns / 1e9, gs, ge);
+    gg_note(where, (double)commit_ns / 1e9, gs, ge);
     static int lim = -1;
     if (lim < 0) { const char *e = getenv("WINMAC_MTL4_SLOW_MS"); lim = (e && e[0]) ? atoi(e) : 500; }
     if (lim <= 0) return;
@@ -676,7 +727,7 @@ static void mtl4_sync_to_m3(id<MTLCommandBuffer> m3_cb)
         if (!mtl4_last_on_m3) {
             id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)mtl4_queue;
             u64 v = ++mtl4_xval;
-            [q4 signalEvent:mtl4_xev value:v];
+            qg_tell(QG_MAIN, q4, mtl4_xev, v);
             [m3_cb encodeWaitForEvent:mtl4_xev value:v];
             mtl4_last_on_m3 = 1;
         }
@@ -690,7 +741,7 @@ static u64 mtl4_sync_from_m3(id<MTLCommandBuffer> m3_cb)
         id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)mtl4_queue;
         u64 v = ++mtl4_xval;
         [m3_cb encodeSignalEvent:mtl4_xev value:v];
-        [q4 waitForEvent:mtl4_xev value:v];
+        qg_wait(QG_MAIN, q4, mtl4_xev, v);
         mtl4_last_on_m3 = 0;
         mtl4_need_queue_bar = 1;
         return v;
@@ -1057,6 +1108,10 @@ static int mtl4_rt_sizes_try(
     return 0;
 }
 
+static id mtl4_make_arg_table(NSUInteger bufs, NSUInteger texs, NSUInteger samps, BOOL strides) API_AVAILABLE(macos(26.0));
+#include "ray-start.h"
+#include "ray-queue.h"
+
 // --- MTL4CounterHeap pool (feeds WINMAC_METAL_GPU_TIMES=1..4) ---
 
 static os_unfair_lock gt4_pool_lock = OS_UNFAIR_LOCK_INIT;
@@ -1064,19 +1119,25 @@ static __strong id gt4_pool[GT4_POOL_MAX];
 static int gt4_pool_n = 0;
 static int gt4_live_n = 0;
 static _Atomic int gt4_cap_hit = 0;
+static _Atomic int gt4_miss_noted = 0;
 
 static id mtl4_gt_acquire(u64 words) API_AVAILABLE(macos(26.0))
 {
     if (gt_env_level() <= 0) return nil;
-    int heavy = (words >= 1500ull);
+    // Apple family 10, measured on M5 Pro only. A burst of short submissions
+    // can occupy all 32 slots. Reserving eight of twenty heaps for long ones
+    // loses the temporal upscale marker when the upscale is in a short tail.
+    int full_ring = gpu_family == 1010;
+    int limit = full_ring ? GT4_POOL_MAX : GT4_LEGACY_MAX;
+    int heavy = full_ring || words >= 1500ull;
     id h = nil;
     os_unfair_lock_lock(&gt4_pool_lock);
     if (gt4_pool_n > 0) {
-        if (heavy || gt4_pool_n > GT4_HEAVY_RESERVE || gt4_live_n < GT4_POOL_MAX - GT4_HEAVY_RESERVE) {
+        if (heavy || gt4_pool_n > GT4_HEAVY_RESERVE || gt4_live_n < limit - GT4_HEAVY_RESERVE) {
             h = gt4_pool[--gt4_pool_n];
             gt4_pool[gt4_pool_n] = nil;
         }
-    } else if (!atomic_load(&gt4_cap_hit) && gt4_live_n < (heavy ? GT4_POOL_MAX : (GT4_POOL_MAX - GT4_HEAVY_RESERVE))) {
+    } else if (!atomic_load(&gt4_cap_hit) && gt4_live_n < (heavy ? limit : limit - GT4_HEAVY_RESERVE)) {
         gt4_live_n++;
         os_unfair_lock_unlock(&gt4_pool_lock);
         MTL4CounterHeapDescriptor *cd = [MTL4CounterHeapDescriptor new];
@@ -1089,6 +1150,8 @@ static id mtl4_gt_acquire(u64 words) API_AVAILABLE(macos(26.0))
             os_unfair_lock_lock(&gt4_pool_lock);
             gt4_live_n--;
             os_unfair_lock_unlock(&gt4_pool_lock);
+            if (!atomic_exchange(&gt4_miss_noted, 1))
+                fprintf(stderr, "winmac_metal: incomplete GPU timings: counter heap allocation failed\n");
             return nil;
         }
         [created invalidateCounterRange:NSMakeRange(0, 3 * GT_MAX)];
@@ -1097,6 +1160,8 @@ static id mtl4_gt_acquire(u64 words) API_AVAILABLE(macos(26.0))
     os_unfair_lock_unlock(&gt4_pool_lock);
     if (h) {
         [(id<MTL4CounterHeap>)h invalidateCounterRange:NSMakeRange(0, 3 * GT_MAX)];
+    } else if (!atomic_exchange(&gt4_miss_noted, 1)) {
+        fprintf(stderr, "winmac_metal: incomplete GPU timings: no free counter heap\n");
     }
     return h;
 }
@@ -1173,9 +1238,10 @@ static void mtl4_cmd_init(void)
         if (residency && !detach_on()) [q4 addResidencySet:residency];
 
         id<MTLSharedEvent> xev = [device newSharedEvent];
+        id<MTLSharedEvent> drain_ev = [device newSharedEvent];
         id<MTLFence> f4 = [device newFence];
         id<MTLFence> rf4 = [device newFence];
-        if (!xev || !f4 || !rf4) {
+        if (!xev || !drain_ev || !f4 || !rf4) {
             fprintf(stderr, "winmac_metal: mtl4 sync object creation failed; using Metal 3\n");
             return;
         }
@@ -1223,9 +1289,11 @@ static void mtl4_cmd_init(void)
 
         mtl4_queue = q4;
         mtl4_xev = xev;
+        mtl4_drain_ev = drain_ev;
         mtl4_fence = f4;
         mtl4_rfence = rf4;
         mtl4_bootstrap_fence(q4, f4);
+        rq_start();
         m4q_start();
         mtl4_fx_init();
         mtl4_cmd_is_active = 1;
@@ -1242,6 +1310,9 @@ static void mtl4_cmd_init(void)
 
 static int mtl4_cmd_active(void) { return 0; }
 static void mtl4_cmd_init(void) {}
+static void rq_program(NSString *json) { (void)json; }
+static void rq_pipeline(id pipeline) { (void)pipeline; }
+static void rq_top_forget(u64 handle) { (void)handle; }
 static void mtl4_sync_to_m3(id<MTLCommandBuffer> m3_cb) { (void)m3_cb; }
 static u64 mtl4_sync_from_m3(id<MTLCommandBuffer> m3_cb) { (void)m3_cb; return 0; }
 static NTSTATUS wait_mtl4(struct wait_args *a) { (void)a; return 0; }

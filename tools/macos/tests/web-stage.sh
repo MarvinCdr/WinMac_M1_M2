@@ -73,6 +73,6 @@ OBJC
 } > "$TMP/t.m"
 /usr/bin/clang -include "$TMP/winmac-family.h" -arch arm64 -mmacosx-version-min=15.0 -O1 -g -fobjc-arc -Wno-everything \
     -iquote "$ROOT/tools/metal/frame-replay" -iquote "$ROOT/tools/metal/bridge" -I"$ROOT/tools/metal/bridge" -I"$ROOT" \
-    -x objective-c "$TMP/t.m" "$ROOT/tools/metal/bridge/dualsense.m" -framework Metal -framework MetalFX -framework QuartzCore -framework WebKit \
+    -x objective-c "$TMP/t.m" "$ROOT/tools/metal/bridge/dualsense.m" -x objective-c "$ROOT/tools/metal/bridge/redstone-none.h" -x none -framework Metal -framework MetalFX -framework QuartzCore -framework WebKit \
     -framework Foundation -framework AppKit -framework CoreAudio -framework GameController -framework CoreHaptics -framework IOKit -o "$TMP/t"
 "$TMP/t" 2> "$TMP/log" || { tail -12 "$TMP/log"; exit 1; }

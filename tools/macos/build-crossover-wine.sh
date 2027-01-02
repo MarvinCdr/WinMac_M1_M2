@@ -7,8 +7,8 @@
 # tools/macos/build-deps.sh builds it.
 #
 # The patches in tools/macos/patches are applied to the source. A Wine that
-# is already installed gets its server, ntdll, HID bus, CoreAudio driver and
-# mmdevapi rebuilt, and
+# is already installed gets its server, ntdll, HID bus, CoreAudio driver,
+# win32u, Mac driver and mmdevapi rebuilt, and
 #   tools/macos/build-crossover-wine.sh --stamp
 # prints the patch/SDL2 stamp that setup.sh compares with the install's.
 set -eu

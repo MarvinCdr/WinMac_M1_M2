@@ -10,6 +10,8 @@
 //   the title may be waiting for the GPU and send nothing more.
 // - The thread that hands presents over later (present_in_turn, mtl4-fx.h) does not hold submit_lock. It holds
 //   m4q_screen_commit instead, and the display queue and its epoch change only under that lock as well.
+// What the main queue gets goes through queue-gate.h, which may hold it back: the row is emptied before this file uses the
+// queue itself. The queue for ray tracing structures is looked after by ray-queue.h, and never replaced.
 // Order of the locks: submit_lock, then m4q_screen_commit or residency_lock or m4q_trail_lock. None of the last three is
 // held while waiting for the GPU.
 //
@@ -462,10 +464,11 @@ static void m4q_restart_main(int abandon) API_AVAILABLE(macos(26.0))
     if (abandon) {
         // No signal of the old queue may be needed any more, nor a callback of it. One that comes later changes nothing: a
         // shared event does not go down when the GPU signals a lower value.
+        rq_main_given_up(); // before memory is freed
         m4q_raise(event, last_serial);
         m4q_raise(mtl4_xev, atomic_load(&mtl4_xval));
         mtl4_rt_m3_release(atomic_load(&mtl4_rt_m3_val)); // WINMAC_MTL4_RT_M3: its queue waits for the old one's signals
-        drain_shared_wake_all(); // WINMAC_DRAIN_GPU=shared waiters see the fault (local pick 820fd49)
+        mtl4_drain_wake_all();
         for (u64 s = atomic_load(&mtl4_comp_head) + 1; s <= last_serial; s++) mtl4_comp_mark(s);
         m4q_renew_slots(&m4q_rings[M4Q_MAIN]);
         m4q_renew_slots(&m4q_rings[M4Q_SCREEN]); // frame generation's work for the main queue is in there
@@ -544,6 +547,8 @@ static int m4q_replace(int which, struct m4q_place at, enum m4q_cause cause, int
 static enum m4q_step m4q_look_after(int which, struct m4q_place at, enum m4q_cause cause) API_AVAILABLE(macos(26.0))
 {
     struct m4q_life *q = &m4q_lives[which];
+    // What is still held back for the queue goes to it first (queue-gate.h).
+    if (which == M4Q_MAIN && !qg_flush(QG_MAIN, 15000000000ull)) return M4Q_LEAVE;
     enum m4q_step step = m4q_decide(cause, M4Q_UNTESTED);
     if (step == M4Q_TEST) {
         double ms;

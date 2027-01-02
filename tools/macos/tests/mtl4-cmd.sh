@@ -453,6 +453,11 @@ static int fault(const char *where, u64 serial, uint32_t epoch, long code) API_A
 {
     return mtl4_note_fault_gen(where, serial, epoch, [NSError errorWithDomain:MTL4CommandQueueErrorDomain code:code userInfo:nil]);
 }
+static int victim(u64 serial, uint32_t epoch) API_AVAILABLE(macos(26.0))
+{
+    NSError *under = [NSError errorWithDomain:@"IOGPUCommandQueueErrorDomain" code:5 userInfo:nil];
+    return mtl4_note_fault_gen("submit", serial, epoch, [NSError errorWithDomain:MTL4CommandQueueErrorDomain code:MTL4CommandQueueErrorInternal userInfo:@{ NSUnderlyingErrorKey: under }]);
+}
 static int reported(int serial)
 {
     char text[64];
@@ -472,6 +477,10 @@ static void check_faults(void) API_AVAILABLE(macos(26.0))
     atomic_store(&lives[M4Q_MAIN].epoch, 2);
     u64 count = atomic_load(&mtl4_fault_logged);
     CHECK(!fault("submit", 9201, 1, revoked) && !reported(9201));
+    CHECK(atomic_load(&mtl4_fault_logged) == count && asked(M4Q_MAIN) == -1);
+    // The victim of another order's fault: told as that and as no fault, and nothing follows from it. On a queue that was given up it is not a word either.
+    CHECK(!victim(9221, 2) && !victim(9222, 1));
+    CHECK(said("serial 9221 failed as the victim of another order's fault", "winmac_metal: mtl4 ") == 1 && !said("serial 9221 failed: domain", "") && !reported(9222));
     CHECK(atomic_load(&mtl4_fault_logged) == count && asked(M4Q_MAIN) == -1);
     fault("submit", 9202, 2, internal); fault("submit", 9203, 2, internal);
     CHECK(reported(9202) == notes && !reported(9203));
@@ -635,6 +644,20 @@ static void check_live(void) API_AVAILABLE(macos(26.0))
     ia.errors = (u64)(uintptr_t)&errs;
     ia.gpu_ns = (u64)(uintptr_t)&busy;
     CHECK(!((entry)__wine_unix_call_funcs[0])(&ia) && ia.ok && mtl4_cmd_is_active && mtl4_fx_is_ready);
+    if (gpu_family == 1010 && gt_env_level() > 0) {
+        // Apple family 10, measured on M5 Pro only. Hold a full ring of short
+        // submissions, then repeat with the same heaps returned by callbacks.
+        id heaps[MTL4_CMD_RING];
+        for (int round = 0; round < 2; ++round) {
+            for (int i = 0; i < MTL4_CMD_RING; ++i) {
+                heaps[i] = mtl4_gt_acquire(5);
+                CHECK(heaps[i] != nil);
+                for (int j = 0; j < i; ++j) CHECK(heaps[i] != heaps[j]);
+            }
+            for (int i = 0; i < MTL4_CMD_RING; ++i) mtl4_gt_release(heaps[i]);
+            CHECK(gt4_live_n == MTL4_CMD_RING && gt4_pool_n == gt4_live_n);
+        }
+    }
     CHECK(!((entry)__wine_unix_call_funcs[16])(&shown) && shown.ok);
     CHECK(!((entry)__wine_unix_call_funcs[16])(&hidden) && hidden.ok);
     works(1);
@@ -808,9 +831,9 @@ OBJC
 } > "$TMP/lifeline.m"
 /usr/bin/clang -include "$TMP/out/winmac-family.h" -arch arm64 -mmacosx-version-min=15.0 -O1 -w -fobjc-arc \
     -Werror=unguarded-availability-new -iquote "$ROOT/tools/metal/frame-replay" -iquote "$ROOT/tools/metal/bridge" \
-    -I"$ROOT" -x objective-c "$TMP/lifeline.m" "$ROOT/tools/metal/bridge/dualsense.m" -framework CoreAudio \
+    -I"$ROOT" -x objective-c "$TMP/lifeline.m" "$ROOT/tools/metal/bridge/dualsense.m" -x objective-c "$ROOT/tools/metal/bridge/redstone-none.h" -x none -framework CoreAudio \
     -framework GameController -framework CoreHaptics -framework Metal -framework MetalFX -framework QuartzCore \
-    -framework Foundation -framework AppKit -framework WebKit -o "$TMP/lifeline"
+    -framework Foundation -framework AppKit -framework IOKit -framework WebKit -o "$TMP/lifeline"
 
 lifeline() { # name, mode, then the environment
     name=$1 mode=$2
@@ -826,6 +849,6 @@ lifeline notes-on plain WINMAC_MTL4_GPU_TRAIL=1
 lifeline notes-off plain WINMAC_MTL4_GPU_TRAIL=0
 lifeline recovery-off off WINMAC_MTL4_QUEUE_RECOVERY=0
 # 6. On the GPU.
-lifeline live live WINMAC_METAL4_CMD=1 WINMAC_METAL_NO_CACHE=1 WINMAC_MTL4_WAIT_SECS=6
+lifeline live live WINMAC_METAL4_CMD=1 WINMAC_METAL_NO_CACHE=1 WINMAC_MTL4_WAIT_SECS=6 WINMAC_METAL_GPU_TIMES=1
 
 echo "mtl4-cmd.sh: dual-arch build, WINMAC_HAVE_MTL4=0 check, live Metal 4 GPU smoke test and queue replacement passed"

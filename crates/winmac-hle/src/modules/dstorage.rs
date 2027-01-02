@@ -2150,6 +2150,7 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         done => done,
     };
     READING.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    winmac_gpu::stats::read(if result.is_ok() { out.len() } else { 0 });
     result
 }
 

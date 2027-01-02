@@ -356,12 +356,17 @@ impl Lower<'_> {
             }
         };
         let valid = self.ray_valid(&ray, t_min);
+        let (valid, cap_v) = self.clamp_ray_valid(valid, t_min);
         let traced = match guard {
             Some(g) => self.s.m.bin(self.cur, Bin::And, g, valid),
             None => valid,
         };
         let at = self.begin_guarded(Some(traced));
         let c = self.cur;
+        let t_max = match cap_v {
+            Some(cap) => self.s.op(c, "binary.f32", Attr::ReadNone, f32t, 36, &[ray[0], cap]),
+            None => ray[0],
+        };
         let mask = self.s.m.i32(u32::from(q.query.mask));
         self.s.op(
             c,
@@ -369,7 +374,7 @@ impl Lower<'_> {
             Attr::NoUnwind,
             void,
             179,
-            &[rq, structure, dyn_flags, mask, ray[1], ray[2], ray[3], t_min, ray[4], ray[5], ray[6], ray[0]],
+            &[rq, structure, dyn_flags, mask, ray[1], ray[2], ray[3], t_min, ray[4], ray[5], ray[6], t_max],
         );
         // With `Options::ray_query_opt`, a statically opaque query with
         // `SKIP_PROCEDURAL` and no dynamic flags cannot yield candidates:
@@ -458,6 +463,18 @@ impl Lower<'_> {
         ok
     }
 
+    /// With [`Mac::ray_max_dist`], rejects rays whose `t_min` already exceeds
+    /// the distance cap and returns the constant cap value for clamping `t_max`.
+    fn clamp_ray_valid(&mut self, valid: V, t_min: V) -> (V, Option<V>) {
+        let Some(cap) = self.x.mac.ray_max_dist.map(f32::from_bits).filter(|c| c.is_finite() && *c > 0.0) else {
+            return (valid, None);
+        };
+        let cap_v = self.s.m.f32(cap.to_bits());
+        let in_range = self.s.m.cmp(self.cur, pred::OLE, t_min, cap_v);
+        let valid = self.s.m.bin(self.cur, Bin::And, valid, in_range);
+        (valid, Some(cap_v))
+    }
+
     /// The tracing instruction of a walk whose candidate code stays
     /// (`ir::sites::feed`): allocates the query and traces it with the ray
     /// in the walk's registers.
@@ -521,6 +538,7 @@ impl Lower<'_> {
         // query is stepped: the stepping instruction reads which in the
         // pass's register.
         let valid = self.ray_valid(&ray, t_min);
+        let (valid, cap_v) = self.clamp_ray_valid(valid, t_min);
         let traced = match guard {
             Some(g) => self.s.m.bin(self.cur, Bin::And, g, valid),
             None => valid,
@@ -535,13 +553,17 @@ impl Lower<'_> {
         let pass = self.s.m.select(self.cur, traced, one, zero);
         self.write(inst, crate::ir::sites::SCRATCH, pass, None);
         let at = self.begin_guarded(Some(traced));
+        let t_max = match cap_v {
+            Some(cap) => self.s.op(self.cur, "binary.f32", Attr::ReadNone, self.s.t.f32, 36, &[ray[0], cap]),
+            None => ray[0],
+        };
         self.s.op(
             self.cur,
             "rayQuery_TraceRayInline",
             Attr::NoUnwind,
             void,
             179,
-            &[rq, structure, dyn_flags, mask, ray[1], ray[2], ray[3], t_min, ray[4], ray[5], ray[6], ray[0]],
+            &[rq, structure, dyn_flags, mask, ray[1], ray[2], ray[3], t_min, ray[4], ray[5], ray[6], t_max],
         );
         self.end_guarded(at, &[]);
         for &(reg, k) in &c.fixed {

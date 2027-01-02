@@ -21,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 45;
+pub(crate) const ABI: u64 = 48;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -61,8 +61,22 @@ pub(crate) enum Call {
     HdrDisplay = 30,
     MemoryWritable = 31,
     ReleaseBatch = 32,
-    Web = 33,
-    AliasNamed = 34,
+    AliasNamed = 33,
+    AntiLag = 34,
+    Web = 35,
+}
+
+/// `anti_lag`'s (index 34, [`crate::anti_lag::Told`]), all times in ns. `tick`: until the clock's tick, below 0 once it is
+/// over. `apart` 0: there is none.
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct AntiLagArgs {
+    pub(crate) what: u64,
+    pub(crate) picture: u64,
+    pub(crate) ago: u64,
+    pub(crate) tick: i64,
+    pub(crate) apart: u64,
+    pub(crate) slack: u64,
 }
 
 /// Entry 33 (`web-stage.h`): one step of the web pages shown over the game.
@@ -235,6 +249,36 @@ pub(crate) struct MemoryArgs {
     pub(crate) buf: u64,
     pub(crate) buf_used: u64,
     pub(crate) resident: u64,
+}
+
+/// What the bridge counts for the statistics panel (`struct sheet_numbers` in tools/metal/bridge/sheet.h says what each
+/// is). Sizes have their width in the high half.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SheetNumbers {
+    pub(crate) shown: f64,
+    pub(crate) cpu_all: f64,
+    pub(crate) cpu_game: f64,
+    pub(crate) cores: u64,
+    pub(crate) gpu_cores: u64,
+    pub(crate) footprint: u64,
+    pub(crate) memory: u64,
+    pub(crate) memory_used: u64,
+    pub(crate) swap: u64,
+    pub(crate) pressure: u64,
+    pub(crate) heat: i64,
+    pub(crate) scaler_in: u64,
+    pub(crate) scaler_out: u64,
+    pub(crate) window: u64,
+    pub(crate) fsr4: u64,
+    pub(crate) chip: [u8; 64],
+}
+
+impl Default for SheetNumbers {
+    fn default() -> Self {
+        // SAFETY: numbers and bytes, for which zero is a value.
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 /// `placed`'s: the title's alias pool as a placement heap
@@ -454,9 +498,12 @@ pub(crate) const WARM_IR_COMPUTE: u64 = 1 << 35;
 /// Set in `Call::Pipeline`'s `kind`: converted with bounds checks where `WINMAC_METAL_BOUNDS` leaves them out
 /// (tools/metal/bridge/kept-bounds.h). A library built before refuses the kind.
 pub(crate) const KEEP_BOUNDS: u64 = 1 << 36;
+/// `GraphicsArgs::kind` flag: its drawings may go side by side, each to a layer of its own (`crate::grid_corners::apart`,
+/// tools/metal/bridge/grid-corners.h).
+pub(crate) const GRID_APART: u64 = 1 << 37;
 /// `Call::Pipeline`'s whole `kind`: nothing is made; the encoders that begin with the pipeline `handle` are timed
 /// program by program (`WINMAC_METAL_GPU_SPLIT`, a diagnostic).
-pub(crate) const GPU_SPLIT_AT: u64 = 1 << 37;
+pub(crate) const GPU_SPLIT_AT: u64 = 1 << 38;
 
 #[repr(C)]
 pub(crate) struct PipelineArgs {
@@ -561,6 +608,8 @@ pub(crate) struct SubmitArgs {
     pub(crate) ok: u64,
     pub(crate) serial: u64,
     pub(crate) bad: u64,
+    /// `WINMAC_ANTI_LAG`: for so long it stood in the queue (ns, 0 without it).
+    pub(crate) waited: u64,
 }
 
 #[repr(C)]

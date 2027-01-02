@@ -12,9 +12,10 @@ struct SettingsPage: View {
     private var shown: [Option] {
         let active = Set(s.settings.active.map(\.id))
         return tab.options.filter { option in
-            // Options of a lighting mode that is not chosen would only confuse; the others stay, dimmed.
+            // Options of a lighting mode or a maker of frames that is not chosen would only confuse; the others stay, dimmed.
             // The one that All switches opened is shown too, with what it needs.
-            (active.contains(option.id) || option.id == selection || !(compute + hybrid).contains { $0.id == option.id }) && fgFits(option.id)
+            if option.id == redstoneNeural.id { return s.redstoneChosen || option.id == selection }
+            return (active.contains(option.id) || option.id == selection || !(compute + hybrid).contains { $0.id == option.id }) && fgFits(option.id)
         }
     }
 
@@ -30,7 +31,7 @@ struct SettingsPage: View {
 
     var body: some View {
         SidePanel(title: "Explanation", shown: $inspector, width: 290) { page } side: {
-            Explanation(s: s, option: shown.first { $0.id == selection } ?? shown.first)
+            Explanation(s: s, option: shown.first { $0.id == selection } ?? shown.first, open: open)
         }
         .toolbar {
             ToolbarItem {
@@ -42,6 +43,7 @@ struct SettingsPage: View {
             if let selection, let holding = SettingsTab.holding(selection) { tab = holding }
             else { selection = shown.first?.id }
         }
+        .task(id: s.redstoneTopic) { await s.checkRedstone() }
         .onChange(of: tab) { if !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id } }
     }
 
@@ -238,13 +240,22 @@ struct OptionRow: View {
     let option: Option
     var selected = false
     var select: (() -> Void)?
+    /// Opens the Setup page, for an option that needs one of its parts.
+    var setup: (() -> Void)?
+
+    /// AMD Redstone is chosen and not ready: what happens instead, and the way to its panel.
+    private var missing: (text: String, button: String)? {
+        option.id == generatedFrames.id ? s.redstoneMissing : nil
+    }
 
     private var hint: String {
         switch option.id {
         case "RAYS": s.settings.lightingHint
         case "WINMAC_CONSOLE": s.settings.consoleHint
-        case upscaler.id: s.settings.upscalerHint(fsrInstalled: s.fsrInstalled)
+        case upscaler.id: s.settings.upscalerHint(fsrInstalled: s.fsrInstalled, fsrCost: s.fsrCost)
         case wineRuntime.id: s.settings.runtimeHint(arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch, outdated: s.arm64Outdated)
+        case generatedFrames.id: s.settings.frameGenerationHint(redstone: s.redstone, chosen: s.redstoneChosen)
+        case redstoneNeural.id: s.settings.neuralHint(s.redstoneNeural)
         default: option.hint
         }
     }
@@ -257,6 +268,7 @@ struct OptionRow: View {
                 Button(action: select) { words(reason).contentShape(Rectangle()) }.buttonStyle(.plain)
                     .accessibilityHint("Explains this option")
             } else { words(reason) }
+            if let missing, let setup { Button(missing.button, action: setup).help("Opens AMD Redstone on the Setup page") }
             if s.settings.values[option.id] != nil {
                 Button { set(nil) } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(.borderless).help("Back to the default")
@@ -277,6 +289,10 @@ struct OptionRow: View {
             }
             if let reason {
                 Text(reason).font(.callout).foregroundStyle(warning).wraps()
+            } else if let missing {
+                Text(missing.text).font(.callout).foregroundStyle(warning).wraps()
+            } else if option.id == generatedFrames.id, s.redstoneChosen, let note = s.settings.redstoneSizeNote {
+                Text(note).font(.callout).foregroundStyle(warning).wraps()
             } else if select == nil {
                 // Controls has no explanation beside the list, so it shows the whole hint.
                 let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
@@ -398,19 +414,22 @@ struct OptionPicker: View {
         let isUpscaler = option.id == upscaler.id
         let fsr = !isUpscaler || s.fsrInstalled
         let grid = !isUpscaler || s.fsrReducedGrid
+        let isFrames = option.id == generatedFrames.id, isRuntime = option.id == wineRuntime.id
         return Picker(option.name, selection: Binding(
-            get: { s.settings.values[option.id] }, set: { s.settings.choose(option.id, $0); changed() })) {
-            Text(isUpscaler ? s.settings.upscalerDefault(fsrInstalled: fsr)
-                 : PadOptions.byKey[option.id] != nil ? s.settings.padDefault(option) : defaultLabel).tag(nil as String?)
+            get: { s.settings.values[option.id] ?? (isFrames ? (s.settings.redstoneByDefault ? "3" : "1") : isRuntime ? s.settings.runtime : nil) }, set: { s.settings.choose(option.id, $0); changed() })) {
+            // Frame generation and the Wine have their default among their choices, and say so there.
+            if !isFrames && !isRuntime { Text(isUpscaler ? s.settings.upscalerDefault(fsrInstalled: fsr)
+                 : PadOptions.byKey[option.id] != nil ? s.settings.padDefault(option) : defaultLabel).tag(nil as String?) }
             ForEach(isUpscaler ? s.settings.upscalerChoices : option.id == "WINMAC_CONSOLE" ? s.settings.consoleChoices : option.choices, id: \.0) { value, label in
-                Text(option.id == wineRuntime.id
+                Text(isRuntime
                      ? s.settings.runtimeLabel(value, label, arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch)
+                     : isFrames ? s.settings.frameGenerationLabel(value, label, redstone: s.redstone)
                      : s.settings.upscalerLabel(value, label, fsrInstalled: fsr, reducedGrid: grid))
                     .tag(Optional(value))
                     .disabled((option.id == "WINMAC_OUTPUT" && !s.settings.supportsOutput(value))
                               || (!fsr && value.hasPrefix("fsr4-"))
                               || (!grid && Settings.needsReducedGrid(value))
-                              || (option.id == wineRuntime.id && (!s.arm64Installed || (value == "arm64-crossarch" && !s.arm64CrossArch))))
+                              || (isRuntime && value != "rosetta" && (!s.arm64Installed || (value == "arm64-crossarch" && !s.arm64CrossArch))))
             }
         }.labelsHidden()
     }
@@ -462,13 +481,16 @@ struct F10Note: View {
 private struct Explanation: View {
     @ObservedObject var s: Session
     let option: Option?
+    let open: (Page) -> Void
 
     private var live: String? {
         switch option?.id {
         case "RAYS": s.settings.lightingHint
         case "WINMAC_CONSOLE": s.settings.consoleHint
-        case upscaler.id: s.settings.upscalerHint(fsrInstalled: s.fsrInstalled)
+        case upscaler.id: s.settings.upscalerHint(fsrInstalled: s.fsrInstalled, fsrCost: s.fsrCost)
         case wineRuntime.id: s.settings.runtimeHint(arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch, outdated: s.arm64Outdated)
+        case generatedFrames.id: s.settings.frameGenerationHint(redstone: s.redstone, chosen: s.redstoneChosen)
+        case redstoneNeural.id: s.settings.neuralHint(s.redstoneNeural)
         default: option.flatMap { $0.hint.isEmpty ? nil : $0.hint }
         }
     }
@@ -482,12 +504,16 @@ private struct Explanation: View {
                     if let info = Catalogue.app[option.id] {
                         // The option's own text says more about its choices, and changes with the state of this Mac.
                         Text(live ?? info.summary).wraps()
+                        if option.id == generatedFrames.id, s.settings.inactiveReason(option.id) == nil, let note = Settings.redstoneNote(s.redstone) {
+                            Button(note.button.replacingOccurrences(of: "…", with: " AMD Redstone…")) { open(.setup) }
+                        }
                         Divider()
                         if let advice {
                             AdviceFacts(advice: advice, option: option)
                             Divider()
                         }
-                        SwitchFacts(info: info, tests: advice == nil || info.tested != nil)
+                        SwitchFacts(info: info, tests: advice == nil || info.tested != nil,
+                                    usual: option.id == generatedFrames.id && s.settings.redstoneByDefault ? "AMD Redstone" : nil)
                     } else if let live { Text(live).wraps() }
                 }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -500,6 +526,8 @@ struct SwitchFacts: View {
     let info: SwitchInfo
     /// Whether to say on which chips it was tested. Our own options say it in words instead.
     var tests = true
+    /// The default in words, where it goes by more than the chip.
+    var usual: String?
     /// The last list of shared configs this Mac loaded. Read once: the page is about explaining, not about news.
     private static let shared = ConfigCache.load()
 
@@ -512,7 +540,8 @@ struct SwitchFacts: View {
     var body: some View {
         let mine = MacHardware.familyNumber
         VStack(alignment: .leading, spacing: 9) {
-            Fact("Default", info.label(info.defaultValue(family: mine)))
+            // In the words of its menu, where it has one.
+            Fact("Default", usual ?? ConfigFacts.words(info.defaultValue(family: mine), for: info.key, in: .app))
             if let needs = info.needs { Fact("Needs", needs) }
             Fact("Status", info.status.label)
             if let others { Fact("Others use", others) }

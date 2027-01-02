@@ -1,26 +1,30 @@
 #!/bin/sh
-# Synthetic Metal 3 + Metal 4 GPU test for opt-in GPU-only K_DRAIN synchronization
-# (`WINMAC_DRAIN_GPU=shared`): verifies env parsing, bridge wiring, and untracked
-# producer->consumer indirect dispatch visibility across split command buffers using
-# MTLSharedEvent (without carrying an intra-CB MTLFence across the event boundary on
-# Metal 3, and via signalEvent/waitForEvent between commits on MTL4CommandQueue).
+# Synthetic Metal 4 GPU test for opt-in GPU-only K_DRAIN synchronization
+# (`WINMAC_DRAIN_GPU=shared`): verifies env parsing, Metal 4 bridge wiring
+# (and that Metal 3 K_DRAIN stays untouched), plus untracked producer->consumer
+# indirect dispatch visibility across consecutive commits on MTL4CommandQueue
+# ordered by signalEvent/waitForEvent.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 bridge="$root/metal-bridge.sh"
-mtl4="$root/../metal/bridge/mtl4-cmd-submit.h"
+state="$root/../metal/bridge/mtl4-cmd-state.h"
+lifeline="$root/../metal/bridge/mtl4-lifeline.h"
+submit="$root/../metal/bridge/mtl4-cmd-submit.h"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/winmac-drain-gpu-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# Verify bridge wiring on both Metal 3 and Metal 4 paths.
-grep -Fq 'static int drain_gpu_shared_env(const char *v)' "$bridge"
-grep -Fq '[_pre_cb encodeSignalEvent:drain_shared_ev value:dseq];' "$bridge"
-grep -Fq '[commands encodeWaitForEvent:drain_shared_ev value:dseq];' "$bridge"
-grep -Fq 'if (!skip_fence_wait) [compute waitForFence:fence];' "$bridge"
-grep -Fq 'if (!skip_fence_wait) [blit waitForFence:fence];' "$bridge"
-grep -Fq 'if (!skip_fence_wait) [accel waitForFence:fence];' "$bridge"
-grep -Fq 'if (!skip_fence_wait) [render waitForFence:fence beforeStages:ALL_RENDER];' "$bridge"
-grep -Fq '[q4 signalEvent:drain_shared_ev value:_dv];' "$mtl4"
-grep -Fq '[q4 waitForEvent:drain_shared_ev value:_dv];' "$mtl4"
+# Verify Metal 4 bridge wiring and fault/recovery wakeup hooks.
+grep -Fq 'static int drain_gpu_shared_env(const char *v)' "$state"
+grep -Fq 'mtl4_drain_wake_all();' "$state"
+grep -Fq 'mtl4_drain_wake_all();' "$lifeline"
+grep -Fq '[q4 signalEvent:mtl4_drain_ev value:_dv];' "$submit"
+grep -Fq '[q4 waitForEvent:mtl4_drain_ev value:_dv];' "$submit"
+grep -Fq 'mtl4_drain_wake_all();' "$submit"
+# Metal 3 K_DRAIN must remain untouched (already GPU-ordered on its single queue for o[0] == 0).
+if grep -Fq 'drain_shared_ev' "$bridge" || grep -Fq 'skip_fence_wait' "$bridge"; then
+    echo "drain-gpu-shared: unexpected Metal 3 drain-shared hook in metal-bridge.sh" >&2
+    exit 1
+fi
 
 {
     cat <<'HEAD'
@@ -31,7 +35,7 @@ grep -Fq '[q4 waitForEvent:drain_shared_ev value:_dv];' "$mtl4"
 #include <stdio.h>
 #include <string.h>
 HEAD
-    sed -n '/^static int drain_gpu_shared_env(const char \*v)/,/^}/p' "$bridge"
+    sed -n '/^static int drain_gpu_shared_env(const char \*v)/,/^}/p' "$state"
     cat <<'BODY'
 
 static const char *SHADER_SRC =
@@ -87,51 +91,7 @@ int main(void)
         id<MTLBuffer> iter_buf = [dev newBufferWithLength:64 options:opts];
         assert(ind_buf && out_buf && iter_buf);
 
-        // 2. Metal 3 split command buffers ordered by MTLSharedEvent (no cross-CB MTLFence).
-        {
-            id<MTLCommandQueue> q = [dev newCommandQueue];
-            id<MTLSharedEvent> ev = [dev newSharedEvent];
-            assert(q && ev);
-            uint64_t seq = 0;
-            for (uint32_t iter = 1; iter <= 32; iter++) {
-                memset(ind_buf.contents, 0, 64);
-                memset(out_buf.contents, 0, 64);
-                *(uint32_t *)iter_buf.contents = iter;
-
-                id<MTLCommandBuffer> cb1 = [q commandBuffer];
-                id<MTLComputeCommandEncoder> c1 = [cb1 computeCommandEncoder];
-                [c1 setComputePipelineState:p_fill];
-                [c1 setBuffer:ind_buf offset:0 atIndex:0];
-                [c1 setBuffer:iter_buf offset:0 atIndex:1];
-                [c1 dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
-                [c1 endEncoding];
-                uint64_t v = ++seq;
-                [cb1 encodeSignalEvent:ev value:v];
-                [cb1 commit];
-
-                id<MTLCommandBuffer> cb2 = [q commandBuffer];
-                [cb2 encodeWaitForEvent:ev value:v];
-                id<MTLComputeCommandEncoder> c2 = [cb2 computeCommandEncoder];
-                [c2 setComputePipelineState:p_cons];
-                [c2 setBuffer:ind_buf offset:0 atIndex:0];
-                [c2 setBuffer:out_buf offset:0 atIndex:1];
-                [c2 dispatchThreadgroupsWithIndirectBuffer:ind_buf
-                                      indirectBufferOffset:0
-                                     threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
-                [c2 endEncoding];
-                [cb2 commit];
-                [cb2 waitUntilCompleted];
-                assert(cb1.status == MTLCommandBufferStatusCompleted);
-                assert(cb2.status == MTLCommandBufferStatusCompleted);
-
-                const uint32_t *out = (const uint32_t *)out_buf.contents;
-                for (uint32_t g = 0; g < 4; g++) {
-                    assert(out[g] == ((0x5A000000u | iter) + g));
-                }
-            }
-        }
-
-        // 3. Metal 4 consecutive commits on MTL4CommandQueue ordered by signalEvent/waitForEvent.
+        // 2. Metal 4 consecutive commits on MTL4CommandQueue ordered by signalEvent/waitForEvent.
         if (@available(macOS 26.0, *)) {
             id<MTL4CommandQueue> q4 = [dev newMTL4CommandQueue];
             id<MTL4CommandAllocator> a1 = [dev newCommandAllocator];

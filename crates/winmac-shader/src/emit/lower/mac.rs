@@ -271,6 +271,10 @@ pub(crate) struct Mac {
     pub ray_strict: bool,
     /// Bit-exact ray-query lowering optimisations (`emit::Options::ray_query_opt`).
     pub ray_query_opt: bool,
+    /// Opt-in quality-gated ray-query `TMax` parameter cap (`f32::to_bits`,
+    /// world units for unit-length ray directions; `emit::Options::ray_max_dist`,
+    /// `WINMAC_RT_MAX_DIST`).
+    pub ray_max_dist: Option<u32>,
     /// NaN tests on the bits (`emit::Options::nan_bits`, [`Lower::is_nan`]).
     pub nan_bits: bool,
     /// `v_rcp_f32` as a division the host may take its own reciprocal for
