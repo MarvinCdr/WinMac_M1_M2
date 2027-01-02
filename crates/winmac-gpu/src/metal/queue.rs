@@ -163,21 +163,23 @@ struct HeldSegment {
     segment: Arc<Segment>,
     held_cpu_id: u64,
     cpu_cancel: Option<Arc<CpuWriteCancel>>,
+    /// The first of an `ExecuteCommandLists`.
+    starts: bool,
 }
 
 impl HeldSegment {
     fn new(segment: Arc<Segment>) -> Self {
         if !cpu_write_drain_on() {
-            return Self { segment, held_cpu_id: 0, cpu_cancel: None };
+            return Self { segment, held_cpu_id: 0, cpu_cancel: None, starts: false };
         }
         let mut ranges = Vec::new();
         segment.cpu_write_ranges(&mut ranges);
         if ranges.is_empty() {
-            Self { segment, held_cpu_id: 0, cpu_cancel: None }
+            Self { segment, held_cpu_id: 0, cpu_cancel: None, starts: false }
         } else {
             let cancel = Arc::new(CpuWriteCancel::new());
             let held_cpu_id = record_held_cpu_writes(ranges, Arc::clone(&cancel));
-            Self { segment, held_cpu_id, cpu_cancel: Some(cancel) }
+            Self { segment, held_cpu_id, cpu_cancel: Some(cancel), starts: false }
         }
     }
 
@@ -1048,6 +1050,7 @@ fn pump(s: &mut State) -> u32 {
         let mut o = Owed::default();
         let mut any_commands = false;
         let mut pending_barrier = false;
+        let mut list_begins = false;
         let mut held_ids: Vec<u64> = Vec::new();
         let mut cpu_writes: Vec<PendingCpuWrite> = Vec::new();
         // Hold `BUILDING.read()` across `move_epoch` / address resolution AND
@@ -1079,6 +1082,12 @@ fn pump(s: &mut State) -> u32 {
             let has_commands = !segment.stream.is_empty();
             if step_barrier(any_commands, &mut pending_barrier, need_barrier || each, has_commands) {
                 batch_words.barrier();
+            }
+            list_begins |= hs.starts;
+            if has_commands && std::mem::take(&mut list_begins) && crate::list::metal::beside_pixels() {
+                let mut note = super::Stream::default();
+                crate::list::metal::note_pixels(&mut note);
+                batch_words.stream(note);
             }
             if has_commands {
                 // Depth/stencil textures with compute-writable twins: bring the side
@@ -1321,10 +1330,13 @@ pub(crate) fn execute(queue: This, lists: &[This]) {
     upload_viewed();
     complete(false);
     let mut s = state();
+    let mut starts = true;
     for &list in lists {
         for segment in crate::list::metal::segments(list) {
             let waits = segment.waits.clone();
-            s.held.push(queue as usize, Item::Segment(HeldSegment::new(segment), waits));
+            let mut segment = HeldSegment::new(segment);
+            segment.starts = std::mem::take(&mut starts);
+            s.held.push(queue as usize, Item::Segment(segment, waits));
         }
     }
     pump(&mut s);
@@ -2002,7 +2014,7 @@ mod tests {
         );
         let overlap = [(base, base + 0x1000)];
         let adjacent = [(base + 0x1000, base + 0x2000)];
-        complete(); // Keep first-use Metal setup outside the timed section.
+        complete(false); // Keep first-use Metal setup outside the timed section.
         let start = Instant::now();
         let outcome = drain_held_cpu_writes_with_timeout(&overlap, Duration::from_millis(20));
         let elapsed = start.elapsed();

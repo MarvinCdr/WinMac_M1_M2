@@ -186,7 +186,12 @@ enum ConfigTitle {
 /// The one-line form players paste in front of a launch script, and paste back into the launcher.
 enum SwitchLine {
     static func validKey(_ key: String) -> Bool {
-        key == "RAYS" || key == "RAYS_PLUS" || key == "WINEMSYNC" || Settings.validCustomKey(key)
+        key == "RAYS" || key == "RAYS_PLUS" || key == "WINEMSYNC" || Settings.validCustomKey(key) || gameGraphics(key)
+    }
+
+    /// The game's own graphics settings keep its spelling, e.g. WINMAC_GXML_grassLod. The community server takes capitals only.
+    static func gameGraphics(_ key: String) -> Bool {
+        key.range(of: #"^WINMAC_GXML_[A-Za-z0-9]{1,48}$"#, options: .regularExpression) != nil
     }
 
     /// Values the community server accepts: safe to paste into a shell without quoting problems.
@@ -246,14 +251,14 @@ enum ConfigMapping {
     static let machine: Set<String> = [
         "WINMAC_TITLE_PROFILE", "WINMAC_GAME_DIR", "WINMAC_WINE_ARM64", "WINMAC_ARM64_TRANSLATOR",
         "WINMAC_METAL_HITCH_MS", "WINMAC_GPU", "RAYS_PLUS", "BRIDGE_DIR", runtimeKey,
-        "WINMAC_SAVES_FOLDER", "WINMAC_CONFIG",
+        "WINMAC_SAVES_FOLDER", "WINMAC_CONFIG", "WINMAC_ARM64_MSC", "WINMAC_ARM64_MODS", "WINMAC_ONLINE",
     ]
 
     /// The Wine runtime choice (Rosetta or native ARM64) depends on what this Mac has installed: kept on apply.
     static let runtimeKey = "WINMAC_WINE_RUNTIME"
 
     static func shareable(_ key: String) -> Bool {
-        !personal.contains(key) && !machine.contains(key) && validKeyForSharing(key)
+        !personal.contains(key) && !key.hasPrefix("WINMAC_PAD_") && !machine.contains(key) && validKeyForSharing(key)
     }
 
     private static func validKeyForSharing(_ key: String) -> Bool {
@@ -269,8 +274,11 @@ enum ConfigMapping {
     /// runtime and the player's controls stay as they are.
     static func apply(_ switches: [String: String], to current: Settings) -> Settings {
         var out = current
-        out.values = current.values.filter { !shareable($0.key) }
-        out.extra = current.extra.filter { !shareable($0.key) }
+        // A config from the community cannot carry the game's own graphics settings: then the player's stay.
+        let bare = !switches.keys.contains(where: SwitchLine.gameGraphics)
+        func stays(_ key: String) -> Bool { !shareable(key) || bare && SwitchLine.gameGraphics(key) }
+        out.values = current.values.filter { stays($0.key) }
+        out.extra = current.extra.filter { stays($0.key) }
         var rest = switches.filter { shareable($0.key) }
 
         // The launcher runs FSR 4 through the temporal path: WINMAC_FSR4 and its mode become one Upscaler choice.
@@ -351,6 +359,8 @@ struct SavedConfig: Codable, Identifiable, Equatable {
     }
 
     var switches: [String: String] { ConfigMapping.switches(from: settings) }
+    /// What the community server takes of them.
+    var published: [String: String] { switches.filter { !SwitchLine.gameGraphics($0.key) } }
 }
 
 final class SavedConfigs {

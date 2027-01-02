@@ -18,9 +18,19 @@ int main(void)
         u64 pass[53] = { 0 };                       // 48x30, no targets, two draws, 32 instances: in the table
         pass[48] = 48; pass[49] = 30;
         const u64 two[] = { HEAD(K_DRAW, 6), 4, 0, 12, 16, 0, HEAD(K_DRAW, 6), 4, 0, 12, 16, 0, HEAD(K_END_PASS, 1) };
-        CHECK(tile_kinds_side(pass, two, 0, 13) == 2);
-        pass[0] = 1;
-        CHECK(tile_kinds_side(pass, two, 0, 13) == 0); // one more target: not in the table
+        if (!tile_early_family()) {
+            CHECK(tile_kinds_side(pass, two, 0, 13) == 2);
+            pass[0] = 1;
+            CHECK(tile_kinds_side(pass, two, 0, 13) == 0); // one more target: not in the table
+        } else {
+            CHECK(tile_kinds_side(pass, two, 0, 13) == 0);
+            pass[0] = pass[40] = 1; pass[48] = 800; pass[49] = 464;
+            CHECK(tile_kinds_side(pass, two, 0, 13) == 2); // M1 and M2: the world at its internal size
+            pass[48] = 1280; pass[49] = 5120;
+            CHECK(tile_kinds_side(pass, two, 0, 13) == 0); // a shadow map
+        }
+        CHECK(tile_small_early(848, 480, 6, 1, 4) && !tile_small_early(848, 480, 2, 1, 4) && !tile_small_early(848, 480, 1, 1, 0));
+        CHECK(tile_small_early(160, 90, 3, 0, 0) && !tile_small_early(1920, 1080, 1, 0, 0) && !tile_small_early(1024, 1024, 0, 1, 4));
         id<MTLDevice> d = MTLCreateSystemDefaultDevice();
         if (!d) { puts("tile-kinds: no Metal device, only checked the table"); return 0; }
         NSError *e = nil;

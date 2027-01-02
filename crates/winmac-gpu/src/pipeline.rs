@@ -1094,6 +1094,19 @@ pub(crate) fn mesh_pull() -> bool {
     })
 }
 
+/// `WINMAC_METAL_PULL_ONCE=1` (off by default): `winmac_shader::emit::Options::mesh_pull_once`.
+#[cfg(windows)]
+pub(crate) fn pull_once() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WINMAC_METAL_PULL_ONCE").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("WINMAC_METAL_PULL_ONCE: each mesh thread writes its primitive once");
+        }
+        on
+    })
+}
+
 /// `WINMAC_METAL_MESH_PULL=all`: mesh draws of every pass are pulled. The bridge then converts mesh programs without
 /// the converter's position invariance (`ir_compat_flags`' bit 16), and they and their compute forms are translated
 /// without LLVM's fast-math flags ([`lighting_options`]), so that a depth pass and the colour pass over it, whichever
@@ -1205,6 +1218,7 @@ pub(crate) fn translate_pull(ms: &Shader, keep: Option<winmac_shader::emit::Pull
             .unwrap_or_else(crate::shader_cache::runtime_options);
         options.mesh_pull = true;
         options.mesh_pull_clip = clip;
+        options.mesh_pull_once = pull_once();
         options.pull_keep = keep;
         if container.is_empty() {
             tracing::info!(mesh = %ms.hash, "mesh pull: the container is gone; no pull variant");

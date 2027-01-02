@@ -543,7 +543,7 @@ struct SwitchFacts: View {
 }
 
 /// How large the game draws, and how large the picture becomes, to scale.
-private struct FramePath: View {
+struct FramePath: View {
     let settings: Settings
 
     var body: some View {

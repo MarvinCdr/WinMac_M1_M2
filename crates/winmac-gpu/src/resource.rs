@@ -4764,7 +4764,7 @@ mod tests {
         let (back, _keep) = crate::texback::record_metal(&mut stream, target).unwrap();
         let serial = m.submit(&mut stream).unwrap();
         assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
-        crate::texback::land_all_metal(&[back]);
+        crate::texback::land_all_metal(&[(back, None)]);
         // SAFETY: the live image owns this range and the GPU has finished.
         let bytes = unsafe { std::slice::from_raw_parts(at as *const u8, size) };
         // Second float of each 128x128 block: all nonzero. The high

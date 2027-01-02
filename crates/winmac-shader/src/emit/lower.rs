@@ -48,6 +48,7 @@ pub(crate) mod lds_waits;
 mod loops;
 mod mac;
 pub(crate) mod mesh;
+mod pull_once;
 mod quad_swap;
 mod thread_counts;
 mod together;
@@ -549,6 +550,8 @@ struct Lower<'a> {
     /// first vertex in the draw; made in the entry block on first use
     /// ([`Lower::pull_base`]).
     pull: Option<(V, V, V, V)>,
+    /// Mac (`Mac::mesh_pull_once`): the lane's primitive on its way to its one store.
+    pull_once: Option<pull_once::Once>,
     /// Mesh: IR blocks whose `s_barrier` is left out.
     no_barrier: Set<usize>,
     /// Group barriers before these instructions (index = length: at the
@@ -1172,6 +1175,7 @@ impl<'a> Lower<'a> {
             root_memory,
             flat: None,
             pull: None,
+            pull_once: None,
             no_barrier,
             split_barriers,
             half_outputs: half_outputs(&x.native.io),
@@ -1952,6 +1956,7 @@ impl<'a> Lower<'a> {
                 };
                 self.vals.insert(phi.value, val);
             }
+            self.pull_once_enter(b, &preds);
             let mut i = 0;
             self.mode16 = self.round16[b];
             while i < p.blocks[b].insts.len() {
@@ -1992,8 +1997,10 @@ impl<'a> Lower<'a> {
             self.mask_ok = self.mask_data == MaskData::Console;
             self.tail[b] = Some(self.cur);
             self.level = self.cur;
+            self.pull_once_leave(b);
             self.exit(b)?;
         }
+        self.pull_once_fill();
         self.fill_phis()?;
         self.early_depth_flag();
         let user_data = self.user_reads.values().copied().collect();
@@ -11291,10 +11298,14 @@ impl<'a> Lower<'a> {
                 // Compute leaves at its exits from the limit on ([`Lower::loop_exits`]); this ends what has none in reach.
                 let times = if self.x.native.stage == HwStage::Cs { 2 } else { 1 };
                 let ok = self.count_iteration(t, pred::IULT, times);
-                let abort = self.abort_block();
+                let abort = match self.pull_once_abort(b) {
+                    Some(abort) => abort,
+                    None => self.abort_block(),
+                };
                 Term::CondBr(ok, self.block[t].expect("reachable"), abort)
             }
             LaneExit::Jump(t) => {
+                self.pull_once_edge(b, t, self.cur);
                 self.enter_loop(b, t, self.cur);
                 Term::Br(self.block[t].expect("reachable"))
             }
@@ -11365,6 +11376,7 @@ impl<'a> Lower<'a> {
                         };
                         self.enter_loop(b, to, from);
                     }
+                    self.pull_once_edge(b, to, via);
                 }
                 Term::CondBr(cond, t, f)
             }
@@ -11375,6 +11387,7 @@ impl<'a> Lower<'a> {
                     self.s
                         .op(self.cur, "discard", Attr::NoUnwind, self.s.t.void, 82, &[t]);
                 }
+                self.pull_once_end(b);
                 Term::Ret
             }
             LaneExit::Indirect => return Err(unsupported(offset, "an indirect jump")),

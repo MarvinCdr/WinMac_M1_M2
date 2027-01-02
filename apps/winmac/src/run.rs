@@ -866,9 +866,13 @@ pub fn run(
     unsafe {
         crate::slot_lock::install(image.base(), image.info().size_of_image as usize);
         crate::rain_volume::install(image.base(), image.info().size_of_image as usize);
-        // `WINMAC_TITLE_GUARDS=1`: three more of its faults.
+        // Five more of its faults (`WINMAC_TITLE_GUARDS`; on unless `0`).
         crate::title_guards::install(image.base(), image.info().size_of_image as usize);
+        // And one that gives a reference back twice (`WINMAC_REFERENCE_FIX`; on unless `0`).
+        crate::references::install(image.base());
         crate::camera_room::install(image.base(), image.info().size_of_image as usize);
+        // Sixteen more, after the ones above, whose places it then leaves alone (`WINMAC_STABILITY`; on unless `0`).
+        crate::stability::install(image.base(), image.info().size_of_image as usize);
     }
     // Opt-in: less contention on the title's lock, job queue and frame allocator (`WINMAC_SPIN_FIXES=1`).
     // SAFETY: the mapped title image; no title thread runs yet.

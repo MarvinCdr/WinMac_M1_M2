@@ -15,6 +15,9 @@ pub(crate) mod direct;
 pub(crate) mod format;
 #[cfg(any(windows, test))]
 mod freeze;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod gpu_wait;
 #[cfg(windows)]
 pub(crate) mod governor;
 #[cfg(windows)]
@@ -1382,6 +1385,10 @@ impl Metal {
                     p.gpu_all,
                     queue::upload_all_ns(),
                 ];
+                if self.errors() != 0 || crate::descriptor::metal::slots_asked() {
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(crate::descriptor::metal::dump_slots);
+                }
                 let waits = crate::stall::end_frame(took >= limit * 1_000_000);
                 if took >= limit * 1_000_000 {
                     p.hitches += 1;

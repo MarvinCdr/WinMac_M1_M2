@@ -52,6 +52,9 @@ mod shader;
 mod skip_intro;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod slot_lock;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod stability;
 #[cfg(windows)]
 mod pager;
 #[cfg(windows)]
@@ -61,6 +64,8 @@ mod tables;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod title_code;
 mod title_guards;
+#[cfg(any(windows, test))]
+mod references;
 #[cfg(any(windows, target_os = "macos"))]
 mod translate;
 mod spin_fixes;

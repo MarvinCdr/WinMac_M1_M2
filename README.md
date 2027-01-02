@@ -11,13 +11,13 @@
 
 > ## WinMac M1/M2 (this fork)
 >
-> **Updated to the latest version: [WinMac v0.1.22](https://github.com/sahib453/WinMac/releases/tag/v0.1.22), with our M1/M2 changes on top. Last change here: 30 Dec 2026.**
+> **Updated to the latest version: [WinMac v0.1.22](https://github.com/sahib453/WinMac/releases/tag/v0.1.22), with our M1/M2 changes on top. Last change here: 1 Jan 2027.**
 >
 > For Macs with an M1 or M2 of any kind (base, Pro, Max, Ultra; 16 GB and up). Tuned and measured on one machine, an **M2 Pro with 32 GB**; what we say about other models is an estimate unless a line says otherwise. These chips have no ray-tracing or mesh hardware, and most of our changes are about that. Our speed-ups, ray-tracing fixes and picture options are switches, **off until you turn them on**. A few fixes are always active, among them the texture memory handling of v0.1.14, kept because the newer one gave GPU faults on our M2 Pro.
 >
 > Earlier versions stay in the branches `m2pro-v0.1.20`, `m2pro-v0.1.19` and `m2pro-v0.1.18`.
 >
-> **On this page:** [Install](#install-this-fork) · [Update](#update-this-fork) · [What is new](#new-on-30-dec-2026) · [Online](#online) · [Mods](#mods) · [Recommended config](#recommended-config-about-20-30-real-fps) · [Ray tracing on M1/M2](#the-ray-tracing-problem-on-m1m2-and-the-fix-we-are-working-on)
+> **On this page:** [Install](#install-this-fork) · [Update](#update-this-fork) · [What is new](#new-on-1-jan-2027) · [Online](#online) · [Mods](#mods) · [Ready-made configs](#recommended-configs) · [Ray tracing on M1/M2](#the-ray-tracing-problem-on-m1m2-and-the-fix-we-are-working-on)
 >
 > ### Install this fork
 >
@@ -32,7 +32,7 @@
 >    ```
 >    It looks at what your Mac lacks, installs what it can (Rosetta 2, which accepts Apple's license for it; Apple's command line tools; Homebrew, which asks for your password), opens Apple's pages for the downloads only you can make, waits for them, then builds WinMac, the native ARM64 engine (macOS 27) and FSR 4 (macOS 26, needs Xcode). About an hour the first time. If it stops, run it again: it goes on from there.
 > 3. Double-click **Build Launcher.command** if there is no **WinMac.app** in the folder yet, and open the app. The page **M1-M2** has the same thing as a button, *Set up this Mac*, and the improvements to turn on.
-> 4. On the page **M1-M2**, *Choose your game*, and turn on *Play with native ARM64 Wine* if you have it. In **Settings**, set the [recommended config](#recommended-config-about-20-30-real-fps) below. Press **Play**.
+> 4. On the page **M1-M2**, *Choose your game*, and turn on *Play with native ARM64 Wine* if you have it. In **Settings**, set the [recommended config](#recommended-configs) below. Press **Play**.
 >
 > The one-step setup passed our tests with stand-ins for a new Mac, but **nobody has run it on a really new Mac yet**. If it fails, the steps by hand are here:
 >
@@ -79,6 +79,32 @@
 > - **When a new official WinMac comes out**, do not install it over this folder: it would replace the changes for M1 and M2. The app says so too. We merge it here first; then use *Update M1-M2*.
 > - To go back to the version of 28 Dec 2026: `git fetch origin 2b71f8c1a7024e189a91c92789de142141586a1b`, `git checkout FETCH_HEAD`, then `./setup.sh`, `tools/macos/setup-arm64.sh`, `sh tools/macos/fsr4/install.sh` if you use FSR 4, and `bash "Build Launcher.command"`. For v0.1.20, `git checkout m2pro-v0.1.20` in place of the first two.
 >
+> ### New on 1 Jan 2027
+>
+> - **Ready-made configs for every M1 and M2**: a new page, *Configs M1-M2*. See [Recommended configs](#recommended-configs).
+> - **GPU faults that closed the game** (`iogpu=11` in the log) **are rarer, not cured.** We could repeat them on our M2 Pro: in 5 of about 9 runs of one route. With graphics memory tied to the queue that uses it (`WINMAC_METAL_RESIDENCY_DETACH=0`, now on by itself on M1 and M2): 2 of about 20, at the same speed. We do not know the cause yet. On 16 GB we have not tried it: if you see pauses of a tenth of a second that were not there before, set it to `1` and tell us.
+> - **Memory wakes in steps of 4 MB in place of 32** (`WINMAC_METAL_LAZY_STEP_MB`), **a failed file read is tried again** for 1.8 seconds, and ray geometry with no triangle keeps an address: three fixes by way of [Hayt](https://github.com/dartersfloss/hayt) (GPL-3.0).
+> - **Shared configs carry *Game graphics* too**, and using one keeps your controller fixes and your shader converter; before, both were lost.
+> - **Measured on a fixed route.** Until now our numbers came from play on different routes. These come from the same minute each time (the *Rush Hour* benchmark scene: on foot, then driving, in the streets by day), on an **M2 Pro with 32 GB**, frame generation off, *Enhanced* rays at 100 with *Streets keep reflections*, and no GPU errors in the runs of the table. No room is entered on this route, and expect less there.
+>
+> | Output, render | Real fps, average | Slowest 5 % of the time |
+> |---|---|---|
+> | 1280 × 720, 58 %, fewer people and cars, seen less far (*Most FPS*) | **23.1-23.5** | 21 fps |
+> | 1664 × 936, 50 % (*Fluid*) | **19.5-20.5** | 18 |
+> | 1920 × 1080, 42 % | **19.6-19.8** (18.4-19.4 before this update) | 18 |
+> | 1664 × 936, 58 % | **18.1-18.6** | 16-17 |
+> | 1920 × 1080, 48 % | 18.2 | 16.5 |
+> | 1920 × 1080, 54 % | 17.2 | 15.8 |
+> | 1664 × 936, 50 %, every ray in the streets too | 15.9 | 12 |
+> | 1920 × 1080, 42 %, every ray in the streets too | 15.4 | 12 |
+>
+> - **Stability fixes** (`WINMAC_STABILITY`, on by itself on every Mac, `0` turns them off; *Settings → More FPS*): sixteen repairs for faults in the game's own code, taken from Florida Driving Sim and PengVIn (GPL-3.0). They cost no speed on our route. We have not seen one of these crashes ourselves, so we cannot say how many they stop.
+> - **Game crash guards** are on by themselves and now repair five faults in place of three.
+> - **One more crash of the game itself** is repaired (`WINMAC_REFERENCE_FIX`, on by itself): two threads that cleared the same person or car away at once gave one entry back twice. From [HybridMac](https://github.com/TheHandsomeShr3k/HybridMac) (GPL-3.0), whose author made it happen on purpose; we have not seen it here.
+> - **Start and loading:** three repairs in the ARM64 Wine, among them one for a start that hangs with nothing on the screen, and upstream fixes still waiting to be merged there (#883, #908, #914, #917, #918, #922 and others).
+> - **Online** marks the servers that ask for another version of the client.
+> - **Tried, and no faster on an M2 Pro:** work beside the pixels (`WINMAC_MTL4_BESIDE_PIXELS`), *Faster meshes* one pass ahead, tile sizes by pass, left-out loads, barriers in place of new encoders, and two ideas from Hayt: mesh triangles written once (`WINMAC_METAL_PULL_ONCE`) and more ray work left out with *RT off* (`WINMAC_RAY_SKIP=activate,shadow,chain`). They stay as switches, off.
+>
 > ### New on 30 Dec 2026
 >
 > - **WinMac v0.1.22** ([its notes](https://github.com/sahib453/WinMac/releases/tag/v0.1.22)). The first start prepares the shaders again, once. **Not measured in play on M1 or M2 yet.**
@@ -103,10 +129,10 @@
 > - **Settings in two rows of tabs**: WinMac's own, and those of this fork (Ray tracing, Frame generation, More FPS, Memory and loading, Game graphics, Testing). Each option of ours says which Mac it is for, how we know, and what goes well or badly with it.
 > - **Everything to get started is on the page M1-M2**: the parts, what the Mac needs, your game and the improvements. The app opens there when something is missing, and *Setup* points to it.
 > - **Room on full Macs** (always on, does nothing while there is room): when the graphics memory is nearly full, what the engine keeps for its own commands is given back. On Macs with 16 or 18 GB, *Faster meshes* holds 384 MB instead of 512. The *16 GB Mac* preset counts the memory in use better, so it no longer clears textures all the time. After HybridMac (GPL-3.0). It comes from two logs of an M1 Pro whose game closed when a mission started; **not tried on that Mac yet**.
-> - **Memory saver** (`WINMAC_MEMORY_SAVER=balanced` or `fps`, *Settings → Memory and loading*): for Macs with 16 GB. Smaller textures and caches, and memory given back sooner; *Most FPS* also lowers crowds, traffic and draw distance. **Not measured in play yet**: tell us how it does.
+> - **Memory saver** (`WINMAC_MEMORY_SAVER=balanced` or `fps`, *Settings → Memory and loading*): for Macs with 16 GB. Smaller textures and caches, and memory given back sooner; *Most FPS* also lowers crowds, traffic and draw distance. Part of the 16 and 24 GB configs; **not tried on a real 16 GB Mac yet**: tell us how it does.
 > - **Lighter shaders** (`WINMAC_LIGHT_SHADERS=1`, *Settings → More FPS*): seven ways to leave less work in the game's shaders, from WinMac's pull requests #733, #742, #785 and #872 (HybridMac and others; thanks). The compiled programs for reflections, glass and bounced light are 7 to 13 % smaller; we have not measured what that gains by itself. The first start prepares the shaders again.
 > - **Keep ray structures** (`WINMAC_METAL_RT_KEEP_MB=512`, *Settings → Memory and loading*): for 24 GB or more. A place that loads again uses its structures again.
-> - **Game crash guards** (`WINMAC_TITLE_GUARDS=1`, *Settings → More FPS*): repairs three faults in the game's own code. No crash seen by us is proven to come from them.
+> - **Game crash guards** (`WINMAC_TITLE_GUARDS`, on by itself; *Settings → More FPS*): repairs faults in the game's own code, two of which write over other memory. No crash seen by us is proven to come from them.
 > - **Fixed for everybody:** with the indoor fix FSR 4 leaves the Metal 4 queue by itself (fewer failed starts); a crash of the shader converter no longer closes the game (WinMac's #873).
 >
 > ### Online
@@ -171,9 +197,49 @@
 > - `WINMAC_NO_HANG_WATCHDOG=1`: long world loads on slow Macs no longer end in the title's own watchdog crash.
 > - Native ARM64 (CrossArch): `WINMAC_ARM64_MSC=rosetta` converts shaders with the same converter as Rosetta (fixed GPU failures with rays).
 >
-> ### Recommended config: about 20-30 real fps
+> ### Recommended configs
 >
-> Tested on our M2 Pro (32 GB) and on a friend's 16 GB Mac: about **20-30 real fps** depending on the scene (our logged sessions, on v0.1.18: 19.9-20.5 fps on average, GPU 49-51 ms a frame, no GPU errors; they also had `WINMAC_METAL_BARRIER_REACH=1`, which we have since taken out because we suspect it in rare GPU faults). Real frames only, frame generation off.
+> **Use the page *Configs M1-M2* in the app.** Pick your chip, its GPU cores, its memory, ray tracing on or off and your screen, and press *Use this*. Your controls, mods, game and folders stay, and your earlier settings are kept to go back to. You can also save your own there, copy one as text for a friend, or paste theirs. Each says the real fps to expect and whether we **measured** it or **estimated** it.
+>
+> | Level | What it is |
+> |---|---|
+> | **Most FPS** | Gives up picture for speed: smaller, fewer people and cars, seen less far. With RT on it keeps real rays, in the street too |
+> | **Fluid** | The one to start with: clear, with the rays of *Enhanced* at 100 |
+> | **Balanced** | Sharper, a little slower |
+> | **Sharp** | The sharpest this chip carries |
+>
+> Real fps, in the order Most FPS / Fluid / Balanced / Sharp. **Bold: measured** on the fixed 60-second route, on foot and then driving (the average of each run; the slowest twentieth of the time was 1 to 2 fps lower). The rest are **estimates**. The game itself stops at 30.
+>
+> | Chip | GPU cores | Memory, GB | RT on | RT off |
+> |---|---|---|---|---|
+> | M1 | 8 | 16 | 12–17 / 10–15 / 10–14 / 9–13 | 14–20 / 12–17 / 12–16 / 11–15 |
+> | M1 | 7 | 16 | 11–16 / 10–14 / 9–13 / 9–12 | 13–18 / 11–16 / 11–15 / 10–14 |
+> | M1 Pro | 14 | 16 | 16–22 / 14–19 / 13–18 / 12–17 | 19–26 / 16–22 / 15–21 / 15–20 |
+> | M1 Pro | 14 | 32 | 17–21 / 14–18 / 13–17 / 12–15 | 20–25 / 16–21 / 16–20 / 14–18 |
+> | M1 Pro | 16 | 16 | 17–24 / 15–20 / 14–19 / 13–18 | 20–28 / 17–24 / 16–23 / 16–22 |
+> | M1 Pro | 16 | 32 | 18–23 / 15–19 / 14–18 / 13–16 | 21–27 / 18–23 / 17–22 / 15–20 |
+> | M1 Max | 24 | 32, 64 | 21–27 / 18–23 / 16–20 / 16–20 | 25–30 / 22–27 / 19–25 / 18–23 |
+> | M1 Max | 32 | 32, 64 | 25–30 / 21–27 / 19–24 / 18–23 | 29–30 / 25–30 / 23–29 / 22–27 |
+> | M1 Ultra | 48 | 64, 128 | 25–30 / 21–27 / 19–24 / 18–23 | 29–30 / 25–30 / 23–29 / 22–27 |
+> | M1 Ultra | 64 | 64, 128 | 25–30 / 21–27 / 19–24 / 18–23 | 29–30 / 25–30 / 23–29 / 22–27 |
+> | M2 | 8 | 16 | 13–18 / 11–15 / 10–15 / 10–14 | 15–21 / 13–18 / 12–17 / 12–16 |
+> | M2 | 8 | 24 | 14–18 / 12–15 / 11–15 / 11–14 | 17–21 / 14–18 / 14–17 / 13–16 |
+> | M2 | 10 | 16 | 15–20 / 12–17 / 12–17 / 11–16 | 17–24 / 15–21 / 14–20 / 13–18 |
+> | M2 | 10 | 24 | 16–20 / 14–17 / 13–17 / 12–16 | 19–24 / 16–21 / 15–20 / 14–18 |
+> | M2 Pro | 16 | 16 | 18–25 / 16–22 / 15–21 / 14–19 | 22–30 / 18–25 / 17–24 / 17–23 |
+> | M2 Pro | 16 | 32 | **21–24** / **18–20** / **17–19** / **15–17** | **25–28** / **21–23** / **20–23** / **18–21** |
+> | M2 Pro | 19 | 16 | 20–28 / 17–24 / 16–23 / 15–21 | 24–30 / 20–28 / 19–26 / 18–26 |
+> | M2 Pro | 19 | 32 | 21–27 / 18–23 / 17–21 / 15–19 | 25–30 / 21–26 / 20–26 / 18–23 |
+> | M2 Max | 30 | 32, 64, 96 | 26–30 / 21–27 / 19–25 / 19–24 | 30 / 26–30 / 23–30 / 22–28 |
+> | M2 Max | 38 | 32, 64, 96 | 29–30 / 25–30 / 22–28 / 21–27 | 30 / 30 / 27–30 / 25–30 |
+> | M2 Ultra | 60 | 64, 128, 192 | 29–30 / 25–30 / 22–28 / 21–27 | 30 / 30 / 27–30 / 25–30 |
+> | M2 Ultra | 76 | 64, 128, 192 | 29–30 / 25–30 / 22–28 / 21–27 | 30 / 30 / 27–30 / 25–30 |
+>
+> Estimates take the M2 Pro's runs and scale them by GPU cores (a chip with twice the cores gives about 1.5 times the frames in other players' results). Nobody has checked them on those Macs: tell us yours. Busy places, rooms and fast turns go lower. On 16 GB, *RT off* is the steadier choice: on our M2 Pro the 16 GB *Fluid* config took up to 11.4 GB of graphics memory with RT off and 12.4 with RT on, and macOS lets a 16 GB Mac use about 11.8 (the 32 GB config took 13.4). Macs with more than 32 GB run like those with 32: the chip decides, not the memory. That makes 272 configs: 34 Macs, four levels, with and without rays. Macs with 8 GB are not here: 16 GB is the least we support.
+>
+> Every one of these choices is also a switch of its own in *Settings*: take more picture away, or put it back, one thing at a time.
+>
+> **The older list below** is from December, before these configs. Tested on our M2 Pro (32 GB) and on a friend's 16 GB Mac: about **20-30 real fps** depending on the scene (our logged sessions, on v0.1.18: 19.9-20.5 fps on average, GPU 49-51 ms a frame, no GPU errors; they also had `WINMAC_METAL_BARRIER_REACH=1`, which we have since taken out because we suspect it in rare GPU faults). Real frames only, frame generation off.
 >
 > | Where | Setting |
 > |---|---|
@@ -640,7 +706,7 @@ If you see new GPU errors, crashes at start, flickering or wrong colours, add th
 - **After updating to v0.1.16**, "Prepare all pipelines" fails with `the library has ABI 38 and the caller 41`, or the game starts at a few fps with scrambled or missing parts while it makes thousands of pipelines (every Apple family, #664): quit the game, run `rm -f target/metal*/arm64-unix/winmac_metal.dylib` and then `./setup.sh` in the WinMac folder, and prepare all pipelines again. Later versions repair it by themselves.
 - **M6:** freezes of 4 s again and again with FSR 4 (#517): `WINMAC_METAL_PRESENT_FILTER=linear`. Later versions set it on the M6. Seen on one 16 GB M6.
 - Hair missing, or holes in leaves and fences, on M5 or later: `WINMAC_NATIVE_ATOMICS=0` (from 22 Dec 2026 they are drawn with the GPU's own 64-bit atomics, which ends the freezes of about 0.4 s when a crowd loads in; measured on Apple family 10, M5 Pro, only).
-- Rooms or night scenes flooded with green light (#494): try `WINMAC_METAL_BOUNDS_FOR=1`, which gives two lighting programs their bounds checks back. Applies to: every Apple family. It is not the whole fix: of two sessions with it on Apple family 9 (M4 Pro, one tester), one had four short green flashes on the character, and in the other the picture slowly turned blue until a scene cut.
+- Rooms or night scenes flooded with green light (#494): try `WINMAC_METAL_BOUNDS_FOR=1`, which gives the lighting and reflection programs that read past their data (19 of them, 17 after Florida Driving Sim's list) their bounds checks back. Applies to: every Apple family. With only the first two it was not the whole fix: of two sessions with it on Apple family 9 (M4 Pro, one tester), one had four short green flashes on the character, and in the other the picture slowly turned blue until a scene cut.
 - M1 or M2 crashes or GPU faults: `WINMAC_METAL_BOUNDS=1`, then `WINMAC_METAL4_CMD=0 WINMAC_METAL_MTL4_COMPILER=0`.
 - Hardware rays (`RAYS=1`): rooms lit sky-blue by day, with frosty blotches, which `WINMAC_METAL4_CMD=0` cures at a cost in speed (M2 Pro, 24 Dec 2026). Opt-in tries that keep the Metal 4 queue, one at a time: `WINMAC_MTL4_RT_SYNC=1` (structure builds, copies and size writes in encoders of their own, fenced as on the Metal 3 queue; `2` adds a barrier before each), `WINMAC_MTL4_RT_SIZE_DIRECT=1` (compacted sizes written straight into their slots: on the Metal 4 queue the title never compacted a structure in any log), `WINMAC_METAL_RT_ASK_PERCENT=100` (the title is told full sizes on the CPU; more memory). The `metal rt: only:` log line counts `size slots let go with a size N, still 0 M`.
 - Flicker, missing shadows or reflections: `WINMAC_METAL_BARRIER_FILTER=0 WINMAC_METAL_SCOPED_BARRIERS=0 WINMAC_METAL_SERIAL_COMPUTE=1`.
@@ -718,7 +784,7 @@ Take the switch out again once you have updated.
 
 **Applies to:** Apple family 9 (reported on M3 Max and M4 Max). On family 10 (M5 Pro) the fix lowers the frame rate.
 
-On some Macs (reported on M3 Max and M4 Max), far trees, forests and buildings vanish or appear for a single frame, about once a second, also when the camera is still. The fix is off by default because it lowers the frame rate on other Macs. Turn it on in one of these ways:
+On some Macs (reported on M3 Max and M4 Max), far trees, forests and buildings vanish or appear for a single frame, about once a second, also when the camera is still. On M3 and M4 a lighter fix, `WINMAC_MTL4_ALIAS_BEFORE=1`, is on by default after v0.1.22. If you still see it, or on an older version, turn on the full fix, which can lower the frame rate, in one of these ways:
 
 - **WinMac.app:** **World detail → Scenery flicker fix → On**.
 - **Command line:** put `WINMAC_WAIT_FOR_CULL=1` in front of the launcher:
@@ -728,7 +794,7 @@ On some Macs (reported on M3 Max and M4 Max), far trees, forests and buildings v
   ```
 
 - **v0.1.8 and older**, which do not have that switch: use `WINMAC_DRAIN_BEFORE=4fb41636` in the same place. It does the same thing.
-- **To try instead, without the wait for the GPU:** `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_MTL4_ALIAS_BEFORE=1` in the same place. Measured on one M3 and one M5 Max only ([what it does](docs/tuning.md)).
+- **To try first on v0.1.22, without the wait for the GPU:** `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_MTL4_ALIAS_BEFORE=1` in the same place. Measured on one M3, one M4 Pro and one M5 Max only ([what it does](docs/tuning.md)).
 
 What it costs: nothing measurable on an M3 Max (24.1 fps with it, 21 to 26 fps without). On a 24 GB M5 Pro with hardware rays, FSR 4 and frame generation at 1920x1080, it took the game from 25.1 fps to between 20.7 and 22.1 fps. If you do not see the blinking, leave it off.
 

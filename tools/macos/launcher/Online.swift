@@ -37,7 +37,15 @@ struct OnlineServer: Identifiable, Equatable, Decodable {
     var title: String { mode == .any ? name : String(name.dropLast(Self.endings.first { $0.1 == mode }!.0.count)) }
     var full: Bool { maxPlayers > 0 && players >= maxPlayers }
     /// The tags that say something to a player.
-    var shown: [String] { tags.filter { !$0.hasPrefix("build-") && !$0.hasPrefix("fluxer") && $0 != "first-join-v1" } }
+    var shown: [String] { tags.filter { !$0.hasPrefix("build-") && !$0.hasPrefix("min-build-") && !$0.hasPrefix("fluxer") && $0 != "first-join-v1" } }
+    /// What its tags ask of FasterMP's build when `build` is another one: "build 215", "build 212 or newer". Else nil.
+    func wants(insteadOf build: Int?) -> String? {
+        func numbers(_ prefix: String) -> [Int] { tags.compactMap { $0.hasPrefix(prefix) ? Int($0.dropFirst(prefix.count)) : nil } }
+        guard let build, !tags.contains("build-any") else { return nil }
+        let exact = numbers("build-")
+        if !exact.isEmpty { return exact.contains(build) ? nil : "build \(exact.map(String.init).joined(separator: " or "))" }
+        return numbers("min-build-").max().flatMap { build < $0 ? "build \($0) or newer" : nil }
+    }
     func matches(_ search: String) -> Bool {
         search.isEmpty || ([name, description] + tags).contains { $0.localizedCaseInsensitiveContains(search) }
     }

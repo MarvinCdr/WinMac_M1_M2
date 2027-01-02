@@ -1703,6 +1703,7 @@ fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
 /// matching `evict_unused`'s excess-only eviction policy instead of clearing
 /// the entire cache to zero on minor over-target excursions. Still reaches
 /// zero once `over` meets or exceeds the ceiling.
+#[cfg(test)]
 fn kept_limit_under_pressure(target: u64, cap: Option<u64>, over: u64) -> u64 {
     kept_limit(target, cap).saturating_sub(over)
 }

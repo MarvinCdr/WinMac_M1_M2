@@ -773,11 +773,13 @@ fn evict_stale_pool() {
 /// Removes entries from `list` whose only remaining strong reference is the
 /// list itself (`Arc::strong_count == 1`), returning them so callers can drop
 /// them outside the list lock.
-fn prune_unreferenced<T>(list: &mut Vec<Arc<T>>) -> Vec<Arc<T>> {
+///
+/// What `keep` says stays whatever its count.
+fn prune_unreferenced<T>(list: &mut Vec<Arc<T>>, keep: impl Fn(&T) -> bool) -> Vec<Arc<T>> {
     let mut dropped = Vec::new();
     let mut i = 0;
     while i < list.len() {
-        if Arc::strong_count(&list[i]) == 1 {
+        if Arc::strong_count(&list[i]) == 1 && !keep(&list[i]) {
             dropped.push(list.swap_remove(i));
         } else {
             i += 1;
@@ -788,13 +790,24 @@ fn prune_unreferenced<T>(list: &mut Vec<Arc<T>>) -> Vec<Arc<T>> {
 
 /// Drops usage-upgraded textures kept in [`REMADE`] once no heap slot or
 /// in-flight command buffer still holds a reference to them.
+///
+/// A slot that shows a render target holds no reference to it (`descriptor::metal::texture_entry_of`), so a count of 1
+/// says nothing there: a target stays, until its alias pool's placement is given back ([`evict_stale_pool`]).
+// shortcut: a remade target outside the pool is never let go, when they add up (the line below says so) slots must count them.
 fn evict_remade() {
+    static KEPT: AtomicU64 = AtomicU64::new(0);
     let dropped = {
         let mut remade = REMADE.lock().unwrap_or_else(|e| e.into_inner());
         if remade.is_empty() {
             return;
         }
-        prune_unreferenced(&mut remade)
+        let dropped = prune_unreferenced(&mut remade, |t| t.target);
+        let (n, bytes) = remade.iter().filter(|t| t.target).fold((0, 0), |(n, b), t| (n + 1, b + t.est_bytes));
+        if n > 0 && n >= 2 * KEPT.load(Ordering::Relaxed) {
+            KEPT.store(n, Ordering::Relaxed);
+            tracing::info!(targets = n, kib = bytes >> 10, "metal: render targets made again, the earlier ones kept for the heap slots that may name them");
+        }
+        dropped
     };
     drop(dropped);
 }
@@ -2327,6 +2340,7 @@ fn synthetic(fmt: u64, w: u32, h: u32) -> MetalTexture {
         next: Mutex::new(None),
         ready_since: AtomicU64::new(u64::MAX),
         twin: OnceLock::new(),
+        depth_use: AtomicU64::new(0),
         written: AtomicU64::new(u64::MAX),
         evicted: AtomicBool::new(false),
         reset_orphan: AtomicBool::new(false),
@@ -6186,12 +6200,13 @@ pub(crate) mod tests {
         let kept = Arc::new(1u32);
         let also_kept = Arc::clone(&kept);
         let mut list = vec![Arc::new(0u32), kept, Arc::new(2u32)];
-        let dropped = prune_unreferenced(&mut list);
+        let dropped = prune_unreferenced(&mut list, |_| false);
         assert_eq!(list.len(), 1);
         assert_eq!(*list[0], 1);
         assert_eq!(dropped.len(), 2);
         drop(also_kept);
-        let dropped_after = prune_unreferenced(&mut list);
+        assert!(prune_unreferenced(&mut list, |n| *n == 1).is_empty(), "what is to stay stays, however few hold it");
+        let dropped_after = prune_unreferenced(&mut list, |_| false);
         assert!(list.is_empty());
         assert_eq!(dropped_after.len(), 1);
         assert_eq!(*dropped_after[0], 1);
@@ -6337,6 +6352,7 @@ pub(crate) mod tests {
             evicted: AtomicBool::new(false),
             reset_orphan: AtomicBool::new(false),
             wants_views: AtomicBool::new(false),
+            direct: None,
             pool: None,
         })
     }

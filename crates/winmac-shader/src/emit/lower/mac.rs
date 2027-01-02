@@ -281,6 +281,8 @@ pub(crate) struct Mac {
     pub mesh_pull: bool,
     /// And one with clip distances too (`emit::Options::mesh_pull_clip`).
     pub mesh_pull_clip: bool,
+    /// And a thread writes its primitive's indices once, after its last export (`emit::Options::mesh_pull_once`).
+    pub mesh_pull_once: bool,
     /// And of a vertex only these channels go to the ring (`emit::Options::pull_keep`).
     pub pull_keep: Option<crate::emit::PullKeep>,
     /// A wave64 compute program of more than 32 threads that loads a UAV

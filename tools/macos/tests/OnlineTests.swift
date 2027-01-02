@@ -23,6 +23,10 @@ import Foundation
                                       entry("No port", "c.c"), entry("Two lines", "d.d:3\\nx"), entry("", "e.e:4"), "{\"name\":\"No print\",\"join\":\"f.f:5\"}"].joined(separator: ",") + "]}"
         let list = try OnlineServer.list(Data(json.utf8))
         check(list.map(\.title) == ["B", "A"] && list[0].full && list[1].mode == .story && list[1].matches("a (st"), "the list is \(list)")
+        for (tags, wants) in [("build-216", nil), ("build-215", "build 215"), ("build-215\",\"build-216", nil), ("build-any\",\"build-215", nil), ("min-build-212", nil), ("min-build-217", "build 217 or newer"), ("roleplay", nil)] as [(String, String?)] {
+            let one = try OnlineServer.list(Data("{\"servers\":[\(entry("T", "t.t:1", ",\"tags\":[\"\(tags)\"]"))]}".utf8))[0]
+            check(one.wants(insteadOf: 216) == wants && one.wants(insteadOf: nil) == nil, "\(tags) wants \(one.wants(insteadOf: 216) ?? "nothing")")
+        }
         check(fails { _ = try OnlineServer.list(Data("no".utf8)) }, "a broken list was read")
 
         // The player's own saves: copied once, never written.

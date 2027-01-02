@@ -1,0 +1,236 @@
+# Prevent deterministic 100%-CPU ARM64 freeze when a non-Wine macOS thread
+# (e.g. Wine 12 GameController GCMouse callback or pre-init Cocoa callback)
+# enters win32u / ntdll without Wine thread_data (F0D0D495M8X, F0D0SJ5DEMC).
+#
+# Root cause (disassembly-verified on native ARM64 Wine 12 + CrossArch):
+# 1. dlls/winemac.drv/cocoa_gcmouse.m registers GCMouseDidConnectNotification
+#    with queue:nil and installs mouseMovedHandler without forcing
+#    mouse.handlerQueue = dispatch_get_main_queue(), allowing a non-Wine GCD
+#    thread (pthread_getspecific(thread_data_key) == NULL) to call
+#    macdrv_send_mouse_input -> NtUserSendHardwareInput -> accum_mouse_motion
+#    -> is_clipped_motion -> get_shared_desktop -> PsGetCurrentThreadId.
+# 2. PsGetCurrentThreadId unconditionally dereferences get_thread_data()->tid
+#    (NULL + 0x1c -> SIGSEGV), and segv_handler has no `if (!data)` guard, so
+#    handle_syscall_fault -> is_inside_syscall dereferences NULL `data->teb`
+#    (segv_handler+0x16c) in an infinite 100%-CPU SIGSEGV loop under
+#    libcrossarchitecture.so (and setup_raise_exception dereferences
+#    data->teb->ChpeV2CpuAreaInfo on system threads where data->teb == NULL).
+# 3. server/thread.c DECL_HANDLER(init_thread) rejects req->teb == 0 even for
+#    system threads (is_system == 1), causing apple_spawn_main_thread's
+#    init_thread request to return STATUS_INVALID_PARAMETER.
+#
+# Like Wine, this patch is under the LGPL 2.1 or later.
+diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -2545,4 +2545,5 @@
+ HANDLE WINAPI PsGetCurrentThreadId(void)
+ {
+-    return ULongToHandle( get_thread_data()->tid );
++    struct thread_data *data = get_thread_data();
++    return data ? ULongToHandle( data->tid ) : 0;
+ }
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -911,7 +911,7 @@ static void setup_raise_exception( struct thread_data *data, ucontext_t *sigcont
+ static void setup_raise_exception( struct thread_data *data, ucontext_t *sigcontext,
+                                    EXCEPTION_RECORD *rec, CONTEXT *context )
+ {
+-    CHPE_V2_CPU_AREA_INFO *chpe = data->teb->ChpeV2CpuAreaInfo;
++    CHPE_V2_CPU_AREA_INFO *chpe = data->teb ? data->teb->ChpeV2CpuAreaInfo : NULL;
+     struct exc_stack_layout *stack;
+     void *stack_ptr = (void *)(SP_sig(sigcontext) & ~15);
+ 
+@@ -1273,6 +1273,19 @@ static BOOL handle_syscall_fault( struct thread_data *data, ucontext_t *context,
+     return FALSE;
+ }
+ 
++static void restore_default_signal_for_non_wine_thread( int signal, siginfo_t *siginfo, ucontext_t *sigcontext )
++{
++    struct sigaction sa;
++
++    ERR( "signal %d on non-Wine thread at pc=%p addr=%p\n",
++         signal, (void *)PC_sig(sigcontext), siginfo ? siginfo->si_addr : NULL );
++    memset( &sa, 0, sizeof(sa) );
++    sa.sa_handler = SIG_DFL;
++    sigemptyset( &sa.sa_mask );
++    sigaction( signal, &sa, NULL );
++}
++
++
+ /**********************************************************************
+  *		segv_handler
+  *
+@@ -1319,9 +1332,14 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+ 
+     if (!virtual_handle_fault( data, &rec, (void *)SP_sig(sigcontext) ))
+     {
+-        leave_handler( data, sigcontext );
++        if (data) leave_handler( data, sigcontext );
+         return;
+     }
++    if (!data)
++    {
++        restore_default_signal_for_non_wine_thread( signal, siginfo, sigcontext );
++        return;
++    }
+     if (handle_syscall_fault( data, sigcontext, &rec )) return;
+ 
+     save_context( &context, sigcontext );
+@@ -1340,6 +1358,12 @@ static void ill_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     EXCEPTION_RECORD rec = { .ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION,
+                              .ExceptionAddress = (void *)PC_sig(sigcontext) };
+ 
++    if (!data)
++    {
++        restore_default_signal_for_non_wine_thread( signal, siginfo, sigcontext );
++        return;
++    }
++
+     if (!(PSTATE_sig( sigcontext ) & 0x10) && /* AArch64 (not WoW) */
+         !(PC_sig( sigcontext ) & 3))
+     {
+@@ -1374,6 +1398,12 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+                              .ExceptionAddress = (void *)PC_sig(sigcontext) };
+     DWORD64 esr = 0;
+ 
++    if (!data)
++    {
++        restore_default_signal_for_non_wine_thread( signal, siginfo, sigcontext );
++        return;
++    }
++
+     save_context( &context, sigcontext );
+ 
+ #ifdef linux
+@@ -1439,6 +1469,12 @@ static void fpe_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     CONTEXT context;
+     EXCEPTION_RECORD rec = { .ExceptionAddress = (void *)PC_sig(sigcontext) };
+ 
++    if (!data)
++    {
++        restore_default_signal_for_non_wine_thread( signal, siginfo, sigcontext );
++        return;
++    }
++
+     switch (siginfo->si_code & 0xffff )
+     {
+ #ifdef FPE_FLTSUB
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -4600,7 +4600,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+     }
+ #endif
+ 
+-    if (!is_inside_signal_stack( data, stack ) && (vprot & VPROT_GUARD))
++    if (data && !is_inside_signal_stack( data, stack ) && (vprot & VPROT_GUARD))
+     {
+         struct thread_stack_info stack_info;
+         if (!is_inside_thread_stack( data, page, &stack_info ))
+@@ -4615,7 +4615,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+     {
+         if (vprot & VPROT_WRITEWATCH)
+         {
+-            if (enable_write_exceptions && is_vprot_exec_write( vprot ) && !data->allow_writes)
++            if (enable_write_exceptions && is_vprot_exec_write( vprot ) && (!data || !data->allow_writes))
+             {
+                 rec->NumberParameters = 3;
+                 rec->ExceptionInformation[2] = STATUS_EXECUTABLE_MEMORY_WRITE;
+diff --git a/dlls/win32u/winstation.c b/dlls/win32u/winstation.c
+--- a/dlls/win32u/winstation.c
++++ b/dlls/win32u/winstation.c
+@@ -209,10 +209,12 @@ NTSTATUS get_shared_desktop( struct object_lock *lock, const desktop_shm_t **desk
+     if (!(object = data->shared_desktop))
+     {
+         struct obj_locator locator;
++        DWORD tid = GetCurrentThreadId();
++        if (!tid) return STATUS_INVALID_HANDLE;
+ 
+         SERVER_START_REQ( get_thread_desktop )
+         {
+-            req->tid = GetCurrentThreadId();
++            req->tid = tid;
+             wine_server_call( req );
+             locator = reply->locator;
+         }
+diff --git a/dlls/winemac.drv/cocoa_gcmouse.m b/dlls/winemac.drv/cocoa_gcmouse.m
+--- a/dlls/winemac.drv/cocoa_gcmouse.m
++++ b/dlls/winemac.drv/cocoa_gcmouse.m
+@@ -24,7 +24,8 @@
+ #include <AvailabilityMacros.h>
+ #ifdef MAC_OS_VERSION_11_0
+ #import <AppKit/AppKit.h>
+ #import <GameController/GameController.h>
++#include <pthread.h>
+ 
+ 
+ static NSMutableSet<GCMouse *> *configured_mice;
+@@ -38,6 +39,7 @@ static void configure_mouse(GCMouse *mouse)
+ 
+     if (!(input = [mouse mouseInput])) return;
+ 
++    [mouse setHandlerQueue:dispatch_get_main_queue()];
+     [input setMouseMovedHandler:^(GCMouseInput *input, float delta_x, float delta_y) {
+         struct raw_mouse raw;
+ 
+@@ -48,7 +50,17 @@ static void configure_mouse(GCMouse *mouse)
+         remainder_y -= raw.data[0].y;
+ 
+         raw.count = 1;
+-        macdrv_send_mouse_input(NULL, 0, 0, 0, 0, NtGetTickCount(), &raw);
++        if (pthread_main_np())
++        {
++            macdrv_send_mouse_input(NULL, 0, 0, 0, 0, NtGetTickCount(), &raw);
++        }
++        else
++        {
++            struct raw_mouse raw_copy = raw;
++            dispatch_async(dispatch_get_main_queue(), ^{
++                macdrv_send_mouse_input(NULL, 0, 0, 0, 0, NtGetTickCount(), &raw_copy);
++            });
++        }
+     }];
+ 
+     [configured_mice addObject:mouse];
+@@ -74,13 +86,13 @@ static void start_gcmouse_input(void)
+ 
+         [center addObserverForName:GCMouseDidConnectNotification
+                             object:nil
+-                             queue:nil
++                             queue:[NSOperationQueue mainQueue]
+                         usingBlock:^(NSNotification *notification) {
+             configure_mouse([notification object]);
+         }];
+         [center addObserverForName:GCMouseDidDisconnectNotification
+                             object:nil
+-                             queue:nil
++                             queue:[NSOperationQueue mainQueue]
+                         usingBlock:^(NSNotification *notification) {
+             remove_mouse([notification object]);
+         }];
+diff --git a/dlls/winemac.drv/mouse.c b/dlls/winemac.drv/mouse.c
+--- a/dlls/winemac.drv/mouse.c
++++ b/dlls/winemac.drv/mouse.c
+@@ -127,6 +127,8 @@ void macdrv_send_mouse_input(HWND hwnd, UINT flags, int x, int y,
+ {
+     INPUT input;
+ 
++    if (!GetCurrentThreadId()) return;
++
+     if (flags & MOUSEEVENTF_ABSOLUTE || x || y) flags |= MOUSEEVENTF_MOVE;
+ 
+     input.type              = INPUT_MOUSE;
+diff --git a/server/thread.c b/server/thread.c
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -1772,7 +1772,7 @@ DECL_HANDLER(init_thread)
+ {
+     if (!init_thread( current, req->reply_fd, req->wait_fd )) return;
+ 
+-    if (!is_valid_address(req->teb))
++    if (!current->is_system && !is_valid_address(req->teb))
+     {
+         set_error( STATUS_INVALID_PARAMETER );
+         return;

@@ -222,7 +222,9 @@ let m2Options = [
     Option("MTL4_PRESENT_WHEN_DONE", "Freeze guard", "1:On|0:Off",
            "A frame goes to the screen only once it is drawn. For a picture that stops about 4 seconds at a time.", def: "Off"),
     Option("TITLE_GUARDS", "Game crash guards", "1:On|0:Off",
-           "Repairs three faults in the game’s own code that can close it.", def: "Off"),
+           "Repairs five faults in the game’s own code that can close it.", def: "On"),
+    Option("STABILITY", "More game crash fixes", "1:On|0:Off",
+           "Repairs up to sixteen more places in the game’s own code where it can crash or hang.", def: "On"),
     Option("MEMORY_SAVER", "Memory saver", "balanced:Balanced|fps:Most FPS|0:Off",
            "Balanced: large textures are a step smaller, unused ones are let go and less is kept. Most FPS: smaller still, and fewer people and cars, seen less far. Ray tracing stays as it is.", def: "Off"),
     Option("SHADER_CLEAN_PASSES", "Shader clean-up", "223:All (M4/M5 default)|31:Basic (M1/M2 default)",
@@ -276,6 +278,8 @@ let zverdvdOptions = [
            "With Faster meshes on: only the values that end up in the picture are worked out.", def: "Off"),
     Option("METAL_MESH_PULL_AHEAD", "Faster meshes: work ahead", "1:On|0:Off",
            "With Faster meshes on: mesh work runs beside the step before it. Takes 1 GB instead of 512 MB.", def: "Off"),
+    Option("MTL4_BESIDE_PIXELS", "Compute beside drawing", "1:On|compute:The game's compute work only|geometry:Meshes only|0:Off",
+           "The graphics chip starts calculations and the shapes of the next pass while it still paints the last one. If something flickers, turn it off.", def: "Off"),
 ]
 private let commonOptions = quick + display + world + screenEffects + advancedGraphics + inputOptions + memoryOptions + m2Options + zverdvdOptions + rayOptions
 let allOptions = commonOptions + compute + hybrid

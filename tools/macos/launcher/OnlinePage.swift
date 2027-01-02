@@ -24,7 +24,9 @@ struct OnlinePage: View {
     private let online = Online(folder: Online.standard)
     private var ready: Bool { installed && online.name != nil && !renaming }
     private var shown: [OnlineServer] {
-        servers.filter { $0.matches(search) && (mode == .any || $0.mode == mode) && !(hideFull && $0.full) }
+        let all = servers.filter { $0.matches(search) && (mode == .any || $0.mode == mode) && !(hideFull && $0.full) }
+        // Servers for another build of FasterMP turn the player away: they come last.
+        return all.filter { $0.wants(insteadOf: build) == nil } + all.filter { $0.wants(insteadOf: build) != nil }
     }
 
     var body: some View {
@@ -173,6 +175,7 @@ struct OnlinePage: View {
                 HStack(spacing: 8) {
                     Text(server.title).bold().lineLimit(1)
                     if server.mode != .any { Tag(server.mode == .story ? "Story" : "Free roam", color: mint) }
+                    if let wants = server.wants(insteadOf: build) { Tag("Needs \(wants)", color: warning) }
                     if server.tags.contains("fluxer-required") { Tag("Needs a Fluxer account", color: warning) }
                 }
                 if !server.description.isEmpty { Text(server.description).font(.callout).foregroundStyle(.secondary).lineLimit(2) }

@@ -567,8 +567,8 @@ struct ShareConfigSheet: View {
                     }
                 }.frame(width: 260)
             }
-            DisclosureGroup("The \(config.switches.count) switches") {
-                Text(SwitchLine.format(config.switches)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            DisclosureGroup("The \(config.published.count) switches") {
+                Text(SwitchLine.format(config.published)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
             }
             if let error { Text(error).foregroundStyle(warning).wraps() }
@@ -602,7 +602,7 @@ struct ShareConfigSheet: View {
         do {
             let result = try await client.upload(.init(
                 name: own.isEmpty ? title : own, author: author.trimmingCharacters(in: .whitespaces),
-                note: note, fps: measured?.fps ?? typed, appVersion: version, hardware: MacHardware.hardware, switches: config.switches,
+                note: note, fps: measured?.fps ?? typed, appVersion: version, hardware: MacHardware.hardware, switches: config.published,
                 result: measured))
             onShared(result.id, result.dropped ?? [])
             dismiss()

@@ -851,6 +851,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And one whose threads write their primitives once (`WINMAC_METAL_PULL_ONCE=1`); else nothing.
+    let key = if options.mesh_pull && options.mesh_pull_once {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"mesh pull once 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And a lean compute form (`WINMAC_METAL_PULL_LEAN=reads`): by the channels kept; none, nothing.
     let key = match options.pull_keep.filter(|_| options.mesh_pull) {
         Some(keep) => {
@@ -1144,6 +1153,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         // (`crate::pipeline::translate_pull`).
         mesh_pull: false,
         mesh_pull_clip: false,
+        mesh_pull_once: false,
         pull_keep: None,
         // Only for a vertex program's second translation, which asks for it
         // (`crate::pipeline::Shader::translate_rectangles`).
@@ -1301,7 +1311,7 @@ pub(crate) fn host_shader_with(
     // The programs of the kept indirect light, with the console's number limits (`WINMAC_LIGHT_LIMITS`).
     options = crate::light_limits::options_for(options, container);
     // The programs whose lanes go round what they do not need (`WINMAC_LANE_BRANCHES`).
-    options = crate::lane_branches::options_for(options, || *blake3::hash(container).as_bytes());
+    options = crate::lane_branches::options_for(options, container, || *blake3::hash(container).as_bytes());
     // The screen effects left out at the switches' request (`crate::postfx`): only a program
     // they change is translated without them, under a key of its own (below).
     let strips = crate::postfx::strips(container);

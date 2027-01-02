@@ -258,6 +258,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         const int gt_level = gt_env_level();
         const int gt_split = (gt_level >= 2);
         const int chains = barrier_chains_on();
+        bp_due = BP_COMPUTE | BP_GEOMETRY; bp_open = 0; bp_kind = 0; // beside-pixels.h
+        bp_report(now_ns());
         if (chains && profile_cpu) barrier_chains_report(now_ns());
 
         static int serial_compute = -1;
@@ -454,7 +456,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
 
         // Acquire initial command buffer ring slot.
         int slot = (int)(mtl4_ring_idx++ & (MTL4_CMD_RING - 1));
-        if (!mtl4_wait_sem(mtl4_sem[slot], "submit_mtl4")) {
+        if (!mtl4_wait_slot(slot, &q4, "submit_mtl4")) {
             free(clamped_at);
             free(rect_offs);
             free(pull_draws);
@@ -601,6 +603,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                                          intoHeap:(id<MTL4CounterHeap>)gt4_heap atIndex:(NSUInteger)(2 * GT_MAX + gt_n)]; \
         [r4 endEncoding]; \
         r4 = nil; \
+        if (!r_draws) bp_due = BP_COMPUTE | BP_GEOMETRY; /* beside-pixels.h */ \
         if (fg_pass_desc) { \
             fg_pass_note_m4_pass(fg_pass_desc, fg_pass_w, fg_pass_h, fg_pass_arr, fg_draw_writes, fg_draw_rev_z); \
             fg_pass_desc = nil; fg_pass_w = 0; fg_pass_h = 0; fg_pass_arr = 1; \
@@ -622,8 +625,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         [ce4 endEncoding]; \
         ce4 = nil; \
         mtl4_alias_due = mtl4_alias_due_cpass = 1; \
-        mtl4_rfence_armed = 0; \
-        mtl4_last_was_render = 0; \
+        if (!bp_open) { mtl4_rfence_armed = 0; mtl4_last_was_render = 0; } /* else the next one still waits for it */ \
+        bp_open = 0; \
         if (gt4_heap && gt_cur) { \
             [cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)gt4_heap atIndex:(NSUInteger)(2 * gt_n + 1)]; \
             gt_n++; gt_cur = NULL; \
@@ -637,6 +640,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
     } \
 } while (0)
 #define M4_OPEN_CE4() do { \
+    if (ce4 && bp_open && !bp_may()) { M4_END_CE4(); bp_n[1]++; } /* beside-pixels.h */ \
     if (!ce4) { \
         M4_END_R4(); \
         if (profile_cpu) atomic_fetch_add(&enc_compute, 1); \
@@ -651,7 +655,12 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         alias_opened_at = at; \
         [ce4 setArgumentTable:at_c]; \
         [ce4 waitForFence:mtl4_fence beforeEncoderStages:M4_CE_ALL3]; \
-        if (mtl4_rfence_armed) [ce4 waitForFence:mtl4_rfence beforeEncoderStages:M4_CE_ALL3]; \
+        bp_open = mtl4_rfence_armed && !mtl4_need_queue_bar && !atomic_load(&mtl4_post_fault_bar) && bp_may(); \
+        bp_n[bp_open ? 0 : 2]++; \
+        if (!bp_open) { \
+            if (mtl4_rfence_armed) [ce4 waitForFence:mtl4_rfence beforeEncoderStages:M4_CE_ALL3]; \
+            bp_due = 0; \
+        } \
         if (mtl4_need_queue_bar || atomic_exchange(&mtl4_post_fault_bar, 0)) { \
             [ce4 barrierAfterQueueStages:MTLStageAll beforeStages:M4_CE_ALL3 \
                        visibilityOptions:MTL4VisibilityOptionDevice | MTL4VisibilityOptionResourceAlias]; \
@@ -663,7 +672,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             mtl4_alias_due = 0; mtl4_alias_due_render = 0; \
         } \
         ce4_stages_dirty = 0; ce4_bar_disp = 0; ce4_bar_blit = 0; ce4_bar_accel = 0; \
-        ce4_vis_disp = 0; ce4_vis_blit = 0; ce4_vis_accel = 0; render_bar_pending = 0; M4_BLIT_RESET(); \
+        ce4_vis_disp = 0; ce4_vis_blit = 0; ce4_vis_accel = 0; if (!bp_open) render_bar_pending = 0; M4_BLIT_RESET(); \
     } \
 } while (0)
 #define M4_PREP_DISPATCH() do { \
@@ -866,10 +875,10 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
     if (wait_cpu) { \
         u64 _wv = ++mtl4_xval; \
         [q4 signalEvent:mtl4_xev value:_wv]; \
-        [mtl4_xev waitUntilSignaledValue:_wv timeoutMS:(u64)mtl4_wait_secs() * 1000ull]; \
+        mtl4_wait_sent(_wv, &q4); \
     } \
     slot = (int)(mtl4_ring_idx++ & (MTL4_CMD_RING - 1)); \
-    if (!mtl4_wait_sem(mtl4_sem[slot], "mid_cb")) { ok = 0; break; } \
+    if (!mtl4_wait_slot(slot, &q4, "mid_cb")) { ok = 0; break; } \
     slot_room(slot, want_tlab); \
     alloc = (id<MTL4CommandAllocator>)mtl4_alloc[slot]; \
     cb4 = (id<MTL4CommandBuffer>)mtl4_cb[slot]; \
@@ -1129,6 +1138,13 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 && (kind == K_DRAW || kind == K_DRAW_INDEXED || kind == K_DRAW_MESH || kind == K_DRAW_GEOMETRY))
                 gt_cur->calls++;
 
+            bp_kind = kind == K_DISPATCH || (kind == K_INDIRECT && len == 17 && o[0] == 2) ? BP_COMPUTE : 0;
+            if (bp_mode() && mtl4_rfence_armed && (kind == K_TEMPORAL_UPSCALE || kind == K_SPATIAL_UPSCALE)) {
+                // An upscaler may wait for one fence alone: an encoder that waits for both goes before it.
+                M4_OPEN_CE4();
+                M4_END_CE4();
+                if (!ok) break;
+            }
             switch (kind) {
             case K_DISPATCH: {
                 if (len != 12) { ok = 0; break; }
@@ -1211,6 +1227,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             case K_BARRIER: {
                 if (len != 1 && len != 2) { ok = 0; break; }
                 u64 bflags = (len == 2) ? o[0] : (0x0fULL | (0x0fULL << 4) | (1ULL << 8));
+                if (r4 || mtl4_rfence_armed) bp_barrier(bflags);
+                if (BP_NOTE(bflags)) break;
                 if (chains && ce4) bflags = barrier_chains(bflags);
                 MTLStages b_ce = 0, a_ce = 0;
                 if (bflags & 1ULL) b_ce |= MTLStageDispatch;
@@ -1916,6 +1934,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 // When WINMAC_MTL4_HOIST_DRAW_CLAMPS=1 (default), hoist indirect draw clamps
                 // across consecutive render passes with no intervening buffer writers so back-to-back
                 // render passes stay TBDR-pipelined without compute encoder interruptions.
+                bp_kind = BP_GEOMETRY;
                 if (has_indirect_draws && clamped_at && scratch) {
                     static int hoist_draws = -1;
                     if (hoist_draws < 0) {
@@ -2263,7 +2282,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 if (!r4) { ok = 0; break; }
                 M4_RESET_R();
                 [r4 waitForFence:mtl4_fence beforeEncoderStages:M4_ALL_RENDER];
-                if (tbdr_pipe && mtl4_last_was_render && mtl4_rfence_armed && !render_bar_pending) {
+                if (tbdr_pipe && mtl4_last_was_render && mtl4_rfence_armed
+                    && (!render_bar_pending || ((bp_mode() & BP_GEOMETRY) && !(bp_due & BP_GEOMETRY)))) {
                     // TBDR fragment-only wait on prior render pass; vertex/mesh/object still wait on mtl4_fence.
                     [r4 waitForFence:mtl4_rfence beforeEncoderStages:MTLStageFragment];
                     pass_waited_all_render = 0;
@@ -2304,7 +2324,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             case K_END_PASS:
                 if (cur_begin) { prev_begin = cur_begin; adj = 1; }
                 M4_END_R4();
-                if (len > 1 && o[0]) mtl4_alias_due_render = mtl4_alias_due_pass = 1;
+                if (len > 1 && o[0]) { mtl4_alias_due_render = mtl4_alias_due_pass = 1; bp_due = BP_COMPUTE | BP_GEOMETRY; }
                 break;
             case K_RENDER_PIPELINE:
                 if (len != 3 || !r4) { ok = 0; break; }

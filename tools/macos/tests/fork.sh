@@ -2,7 +2,7 @@
 # tools/macos/fork.sh against a stand-in fork and stand-in builds, offline.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
-work=$(cd "$(mktemp -d)" && pwd -P)
+work=$(mktemp -d); work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t HOME="$work/home" WINMAC_FORK_URL="$work/fork"
 # A game that runs on this Mac does not stop the test, and an old macOS leaves out the optional parts.

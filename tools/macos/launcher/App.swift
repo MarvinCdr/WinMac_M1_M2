@@ -31,7 +31,7 @@ struct WinMacApp: App {
 enum Page: String, CaseIterable, Identifiable {
     case play = "Play", settings = "Settings", controls = "Controls", configs = "Configs", benchmarks = "Benchmarks"
     case setup = "Setup", switches = "All switches", log = "Log", help = "Help"
-    case m1m2 = "M1-M2", mods = "Mods", online = "Online"
+    case m1m2 = "M1-M2", presets = "Configs M1-M2", mods = "Mods", online = "Online"
     var id: String { rawValue }
     static let main: [Page] = [.play, .settings, .controls, .configs, .benchmarks]
     static let tools: [Page] = [.setup, .switches, .log, .help]
@@ -47,6 +47,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .log: "text.alignleft"
         case .help: "questionmark.circle"
         case .m1m2: "cpu"
+        case .presets: "square.stack.3d.up"
         case .mods: "puzzlepiece.extension"
         case .online: "globe"
         }
@@ -129,7 +130,7 @@ struct Launcher: View {
             }
             Section {
                 // A row outside a ForEach did not open its page when clicked.
-                ForEach([Page.m1m2], id: \.self) { item($0) }
+                ForEach([Page.m1m2, .presets], id: \.self) { item($0) }
                 action("Update M1-M2", "arrow.triangle.2.circlepath", "Gets the newest WinMac_M1_M2 and builds it. With nothing new it changes nothing.") { updater.check(manual: true) }
                     .badge(updater.checking ? Text("Checking") : updater.available ? Text("New") : nil)
             } header: {
@@ -218,6 +219,7 @@ struct Launcher: View {
         case .help: PageBody { help }
         case .mods: PageBody { ModsPage(s: s) }
         case .online: PageBody { OnlinePage(s: s) }
+        case .presets: PageBody { PresetsPage(s: s) }
         case .m1m2: PageBody { M1M2Page(s: s, updater: updater, open: { page = $0 }, show: { option = $0; page = .settings }) }
         }
     }

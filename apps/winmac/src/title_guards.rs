@@ -1,4 +1,4 @@
-//! `WINMAC_TITLE_GUARDS=1` (off unless set): three faults in the title's own code that damage its memory or end the run,
+//! `WINMAC_TITLE_GUARDS` (`0` leaves them out): five faults in the title's own code that damage its memory or end the run,
 //! for the supported build only. Which places to look at comes from Florida Driving Sim (see NOTICE); each fault was then
 //! read in the title's code.
 //!
@@ -10,6 +10,12 @@
 //!   against its table's 0x12c0 places and not the second's. The second takes the first's way.
 //! - **A place in the world's list with nothing in it** ([`BOUNDS_CALL`]). Its bounds are read through a null address.
 //!   Here such a place has bounds that meet nothing.
+//! - **Sets of records** ([`Set`]). A set grows by a 32-bit size and keeps it in 16 bits (`mov [r14+28h], di` at
+//!   +0x4da2eb0). Past 64 KiB the size wraps to almost nothing, and since records are laid down from the set's end, the
+//!   next ones land up to 64 KiB before its memory. One type of record is never merged with its like and so piles up.
+//!   Here a set about to pass 0xff00 bytes first loses its dead records, then its oldest of that type.
+//! - **The loaders' shared table** ([`LOADS`]). Eight threads that finish loads go through one table and one word of
+//!   bits, neither made for more than one at a time. They take turns.
 
 #[cfg_attr(not(windows), allow(unused_imports))]
 use crate::code_sites::Site;
@@ -81,6 +87,86 @@ const BOUNDS_CALL: Site =
     Site { rva: 0x50e_7321, bytes: &[0x4a, 0x8b, 0x8c, 0x2b, 0x88, 0x01, 0x00, 0x00, 0xe8, 0xe2, 0x02, 0x00, 0x00] };
 const BOUNDS_OF: Site = Site { rva: 0x50e_7610, bytes: &[0x48, 0x8d, 0x41, 0x70, 0xc3] };
 
+/// A function of the title: where it is, and how many of its first bytes give which BLAKE3 (16 digits).
+#[derive(Clone, Copy)]
+struct Known {
+    rva: usize,
+    len: usize,
+    hash: &'static str,
+}
+
+/// Lays a record of [`PILING`] type down in a set.
+const PUSH: Known = Known { rva: 0x4e4_e010, len: 9, hash: "41a222f6d70abc6d" };
+/// Marks a record as dead, and moves a set's living records together.
+const KILL: Known = Known { rva: 0x4e4_e790, len: 21, hash: "80ecc050be76ef0a" };
+const COMPACT: Known = Known { rva: 0x529_6600, len: 16, hash: "5c019f59755e0c89" };
+/// Finishes the loads of one word of [`LOADS_PENDING`]'s bits.
+const LOADS: Known = Known { rva: 0x524_7960, len: 16, hash: "472e86cc2138780c" };
+const LOADS_PENDING: usize = 0x77a_ccd8;
+
+/// The type of record nothing merges, the bytes one takes, and the bytes a set may reach and is brought back to.
+const PILING: u8 = 0x1a;
+const RECORD: u32 = 0x30;
+const MOST: u32 = 0xff00;
+const KEEP: u32 = 0x8000;
+
+/// A set of records, in its owner's 0x30 bytes: they fill `base..base + room` from the end, the newest first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Set {
+    base: usize,
+    count: u16,
+    used: u16,
+    room: u16,
+}
+
+impl Set {
+    fn of(head: &[u8; 0x30]) -> Self {
+        let word = |at: usize| u16::from_le_bytes([head[at], head[at + 1]]);
+        let base = u64::from_le_bytes(head[8..16].try_into().expect("eight bytes")) as usize;
+        Self { base, count: word(0x24), used: word(0x26), room: word(0x28) }
+    }
+
+    /// Whether one more record goes past [`MOST`].
+    fn full(&self) -> bool {
+        u32::from(self.used) + RECORD > MOST
+    }
+
+    /// The living records to give up, the oldest first and [`PILING`] ones before others, until [`KEEP`] bytes are left.
+    /// `record` reads the 16 bytes at an address. None where the set is not laid out as expected.
+    fn oldest(&self, record: impl Fn(usize) -> [u8; 16]) -> Option<Vec<usize>> {
+        let end = self.base.checked_add(usize::from(self.room))?;
+        let mut at = end.checked_sub(usize::from(self.used)).filter(|at| self.base != 0 && *at >= self.base)?;
+        let mut living = Vec::new();
+        for _ in 0..self.count {
+            if at + 16 > end {
+                return None;
+            }
+            let (size, kind) = (record(at)[14], record(at)[15]);
+            if size < 16 || at + usize::from(size) > end {
+                return None;
+            }
+            if kind != 0 {
+                living.push((at, u32::from(size), kind));
+            }
+            at += usize::from(size);
+        }
+        if at != end {
+            return None;
+        }
+        let mut left: u32 = living.iter().map(|r| r.1).sum();
+        let mut gone = Vec::new();
+        for piling in [true, false] {
+            for &(at, size, kind) in living.iter().rev() {
+                if left > KEEP && (kind == PILING) == piling {
+                    gone.push(at);
+                    left -= size;
+                }
+            }
+        }
+        Some(gone)
+    }
+}
+
 /// The lowest free one of `count` notes, its own bit cleared; waits while there is none.
 fn take(free: &AtomicU64, count: u32) -> usize {
     let ours = (1u64 << count) - 1;
@@ -112,10 +198,88 @@ pub use title::install;
 mod title {
     use super::*;
     use crate::code_sites;
+    use std::cell::Cell;
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
     use winmac_loader::detour;
 
     static BASE: AtomicUsize = AtomicUsize::new(0);
+    static PUSH_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    static LOADS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    static LOADS_TURN: Mutex<()> = Mutex::new(());
+    static TRIMMED: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        static LOADING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// # Safety
+    /// `set` is a set the calling thread is about to add to.
+    unsafe fn make_room(set: usize) {
+        // SAFETY: a set's owner is 0x30 bytes, and this thread is the one that changes it now.
+        let read = || Set::of(&unsafe { std::ptr::read_volatile(set as *const [u8; 0x30]) });
+        let before = read();
+        if !before.full() {
+            return;
+        }
+        let base = BASE.load(Ordering::Relaxed);
+        // SAFETY: the title's own functions, compared at the start, called with what they take.
+        let (kill, compact): (extern "system" fn(usize), extern "system" fn(usize)) =
+            unsafe { (std::mem::transmute(base + KILL.rva), std::mem::transmute(base + COMPACT.rva)) };
+        compact(set);
+        let mut gone = 0;
+        if read().full() {
+            // SAFETY: `oldest` reads inside the set's memory only.
+            let Some(oldest) = read().oldest(|at| unsafe { std::ptr::read_unaligned(at as *const [u8; 16]) }) else {
+                return;
+            };
+            gone = oldest.len();
+            oldest.into_iter().for_each(|at| kill(at));
+            compact(set);
+        }
+        let times = TRIMMED.fetch_add(1, Ordering::Relaxed) + 1;
+        if times.is_power_of_two() {
+            println!("title guards   a set of records was about to pass 64 KiB ({times} so far): {before:?}, {gone} let go, now {:?}", read());
+        }
+    }
+
+    extern "system" fn push(set: usize, b: usize, c: usize, d: usize) -> usize {
+        if set != 0 {
+            // SAFETY: the function's first argument.
+            unsafe { make_room(set) };
+        }
+        // SAFETY: stored before the hook goes in; the function's own signature.
+        let original: extern "system" fn(usize, usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(PUSH_ORIGINAL.load(Ordering::Acquire)) };
+        original(set, b, c, d)
+    }
+
+    extern "system" fn loads(index: u32) {
+        // SAFETY: as in `push`.
+        let original: extern "system" fn(u32) = unsafe { std::mem::transmute(LOADS_ORIGINAL.load(Ordering::Acquire)) };
+        // SAFETY: the function's own first test: nothing to do for a bit that is not set, so no turn to wait for.
+        let idle = unsafe {
+            let bits = std::ptr::read_volatile((BASE.load(Ordering::Relaxed) + LOADS_PENDING) as *const *const u32);
+            !bits.is_null() && std::ptr::read_volatile(bits.add(index as usize >> 5)) >> (index & 31) & 1 == 0
+        };
+        if idle || LOADING.get() {
+            return original(index);
+        }
+        let _turn = LOADS_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        LOADING.set(true);
+        original(index);
+        LOADING.set(false);
+    }
+
+    /// Whether `it` is in the image as expected.
+    ///
+    /// # Safety
+    /// As [`install`].
+    unsafe fn is_there(base: usize, size: usize, it: Known) -> bool {
+        // SAFETY: inside the image.
+        it.rva + it.len <= size
+            && blake3::hash(unsafe { std::slice::from_raw_parts((base + it.rva) as *const u8, it.len) }).to_hex()[..16] == *it.hash
+    }
 
     extern "system" fn take_note<const POOL: usize>() -> usize {
         let (base, pool) = (BASE.load(Ordering::Relaxed), &POOLS[POOL]);
@@ -136,7 +300,7 @@ mod title {
     /// # Safety
     /// `base` is the title's image of `size` bytes, mapped, and none of its threads runs yet.
     pub unsafe fn install(base: usize, size: usize) {
-        if !code_sites::on_if_asked(std::env::var("WINMAC_TITLE_GUARDS").ok().as_deref()) {
+        if !code_sites::on_unless_zero(std::env::var("WINMAC_TITLE_GUARDS").ok().as_deref()) {
             return;
         }
         let sites = [POOLS[0].take, POOLS[1].take, LINK, LINK_SECOND, BOUNDS_CALL, BOUNDS_OF];
@@ -155,6 +319,15 @@ mod title {
                 ("batch locks", detour::replace(base + POOLS[1].take.rva, &POOLS[1].take.bytes[..7], take_note::<1> as *const () as usize)),
                 ("road links", detour::patch(base + LINK_USE, &LINK_HAS, &LINK_GETS)),
                 ("empty places", detour::call_site(base + BOUNDS_CALL.rva + 8, &call, bounds_of as *const () as usize)),
+                ("loaders' table", detour::detour_hashed(base + LOADS.rva, LOADS.len, LOADS.hash, loads as *const () as usize, &LOADS_ORIGINAL)),
+                (
+                    "sets of records",
+                    if is_there(base, size, KILL) && is_there(base, size, COMPACT) {
+                        detour::detour_hashed(base + PUSH.rva, PUSH.len, PUSH.hash, push as *const () as usize, &PUSH_ORIGINAL)
+                    } else {
+                        Err(detour::DetourError::OtherCode(base + KILL.rva))
+                    },
+                ),
             ]
         };
         for (what, result) in placed {
@@ -192,6 +365,43 @@ mod tests {
         free.store(1 << 33 | 1 << 40, Ordering::Relaxed);
         assert_eq!(take(&free, 40), 33);
         assert_eq!(free.load(Ordering::Relaxed), 1 << 40, "not one of the pool's");
+    }
+
+    /// A set of `kinds`, the newest first, each [`RECORD`] bytes: its owner's view and its memory.
+    fn set(kinds: &[u8]) -> (Set, Vec<u8>) {
+        let (room, used) = (0xffe0usize, kinds.len() * RECORD as usize);
+        let mut memory = vec![0u8; room];
+        for (i, kind) in kinds.iter().enumerate() {
+            let at = room - used + i * RECORD as usize;
+            memory[at + 14] = RECORD as u8;
+            memory[at + 15] = *kind;
+        }
+        (Set { base: 0x10000, count: kinds.len() as u16, used: used as u16, room: room as u16 }, memory)
+    }
+
+    #[test]
+    fn a_full_set_gives_up_its_oldest() {
+        let mut head = [0u8; 0x30];
+        head[8..16].copy_from_slice(&0x1234_5678u64.to_le_bytes());
+        head[0x24..0x2a].copy_from_slice(&[3, 0, 0x90, 0, 0xe0, 0]);
+        assert_eq!(Set::of(&head), Set { base: 0x1234_5678, count: 3, used: 0x90, room: 0xe0 });
+
+        // What the title does: the room of the next step up does not fit its 16 bits.
+        assert_eq!((0xffe0u32 + 0x40) as u16, 0x20);
+
+        let mut kinds = [PILING; 1360];
+        kinds[1359] = 5; // The oldest is of another type: it stays.
+        kinds[0] = 0; // A dead one does not count.
+        let (set, mut memory) = set(&kinds);
+        let read = |memory: &[u8], at: usize| <[u8; 16]>::try_from(&memory[at - 0x10000..][..16]).unwrap();
+        assert!(set.full() && !Set { used: 0x8000, ..set }.full());
+        let gone = set.oldest(|at| read(&memory, at)).unwrap();
+        let left = (1359 - gone.len() as u32) * RECORD;
+        assert!(left <= KEEP && left + RECORD > KEEP, "{left:#x}");
+        assert_eq!(gone[0], 0x10000 + 0xffe0 - 2 * RECORD as usize, "the oldest but one");
+
+        memory[0xffe0 - RECORD as usize + 14] = 0x40; // One record reaches past the end.
+        assert_eq!(set.oldest(|at| read(&memory, at)), None);
     }
 
     #[test]

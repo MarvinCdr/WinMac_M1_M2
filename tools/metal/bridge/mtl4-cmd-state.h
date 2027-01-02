@@ -28,6 +28,7 @@ static _Atomic u64 mtl4_xval = 0;
 static id<MTLSharedEvent> mtl4_disp_ev;
 static _Atomic u64 mtl4_disp_val = 0;
 static _Atomic u64 mtl4_last_serial_pub = 0;
+__attribute__((constructor)) static void ledger_knows_serials(void) { ledger_serial = &mtl4_last_serial_pub; } // gpu-ledger.h
 static int mtl4_last_on_m3 = 0;
 static int mtl4_need_queue_bar = 0;
 
@@ -35,6 +36,7 @@ static id<MTLFence> mtl4_fence;
 static id<MTLFence> mtl4_rfence;
 static int mtl4_rfence_armed = 0;
 static int mtl4_last_was_render = 0;
+#include "beside-pixels.h"
 
 static __strong id mtl4_alloc[MTL4_CMD_RING];
 static __strong id mtl4_cb[MTL4_CMD_RING];
@@ -508,6 +510,7 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
 
     u64 logged = atomic_fetch_add(&mtl4_fault_logged, 1);
     int first = cur_gen > 1 && m4q_notes_on() && mtl4_first_replacement_fault(is_disp, cur_gen);
+    if (!logged) ledger_write(residency);
     if (logged < 16 || first) {
         say_memory("a Metal 4 GPU error");
         fprintf(stderr, "winmac_metal: mtl4 %s serial %llu failed: domain=%s code=%ld iogpu=%ld (%s)\n",
@@ -547,6 +550,7 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
     if (halt_now) {
         if (m4q_lost(is_disp ? M4Q_SCREEN : M4Q_MAIN, arm_gen, fatal)) {
             atomic_store(&mtl4_post_fault_bar, 1);
+            m4q_nudge(0);
             return 0;
         }
         if (!atomic_exchange(&mtl4_gpu_halted, 1)) {
@@ -561,23 +565,57 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
     return 0;
 }
 
+// submit_lock is held. 0 without a halt: a queue is to be looked after first (m4q_tend_all), which only the holder of the
+// lock can do. A frame that finds no slot for its present is dropped then.
 static int mtl4_wait_sem(dispatch_semaphore_t sem, const char *where)
 {
-    int limit_s = mtl4_wait_secs();
-    int waited = 0;
-    while (waited < limit_s) {
+    const u64 began = now_ns();
+    u64 limit = (u64)mtl4_wait_secs() * NSEC_PER_SEC;
+    if (m4q_revive_on() && limit > M4Q_STALL_NS) limit = M4Q_STALL_NS;
+    do {
         if (atomic_load(&mtl4_gpu_halted)) return 0;
-        int slice = (limit_s - waited < 5) ? (limit_s - waited) : 5;
-        dispatch_time_t dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)slice * NSEC_PER_SEC);
-        if (dispatch_semaphore_wait(sem, dl) == 0) return 1;
-        waited += slice;
+        if (!dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC))) return 1;
+        if (m4q_due(M4Q_MAIN) || m4q_due(M4Q_SCREEN)) return 0;
+    } while (now_ns() - began < limit);
+    // No error came. The main queue goes first: the display queue may only be waiting for it.
+    if (m4q_lost(M4Q_MAIN, m4q_epoch(M4Q_MAIN), 0)) {
+        m4q_lost(M4Q_SCREEN, m4q_epoch(M4Q_SCREEN), 0);
+        fprintf(stderr, "winmac_metal: mtl4 no slot for %.0f s in %s; testing the queues\n", (double)limit / 1e9, where ?: "?");
+        m4q_nudge(0);
+        return 0;
     }
     if (!atomic_exchange(&mtl4_gpu_halted, 1)) {
-        fprintf(stderr, "winmac_metal: mtl4 semaphore timeout (%ds) in %s; halting submissions\n",
-                limit_s, where ?: "?");
+        fprintf(stderr, "winmac_metal: mtl4 semaphore timeout (%.0fs) in %s; halting submissions\n",
+                (double)limit / 1e9, where ?: "?");
     }
     mtl4_wake_all_waiters();
     return 0;
+}
+
+// For the main queue's ring, with no command buffer open: tends a lost queue and goes on waiting. `q4` is the queue after.
+static int mtl4_wait_slot(int slot, id<MTL4CommandQueue> __strong *q4, const char *where) API_AVAILABLE(macos(26.0))
+{
+    const u64 began = now_ns();
+    while (!mtl4_wait_sem(mtl4_sem[slot], where)) {
+        // A queue that answers and still hands no slot back is not helped by asking for ever.
+        if (now_ns() - began > 3 * M4Q_STALL_NS && !atomic_exchange(&mtl4_gpu_halted, 1))
+            fprintf(stderr, "winmac_metal: mtl4 slot lost in %s; halting submissions\n", where);
+        if (atomic_load(&mtl4_gpu_halted)) { mtl4_wake_all_waiters(); return 0; }
+        m4q_tend_all();
+        *q4 = (id<MTL4CommandQueue>)mtl4_queue;
+    }
+    return 1;
+}
+
+// The processor's wait for work it has just sent. Without a lost queue it ends after WINMAC_MTL4_WAIT_SECS, as before.
+static void mtl4_wait_sent(u64 value, id<MTL4CommandQueue> __strong *q4) API_AVAILABLE(macos(26.0))
+{
+    const u64 until = now_ns() + (u64)mtl4_wait_secs() * NSEC_PER_SEC;
+    while (![mtl4_xev waitUntilSignaledValue:value timeoutMS:100] && now_ns() < until && !atomic_load(&mtl4_gpu_halted)) {
+        if (!m4q_due(M4Q_MAIN) && !m4q_due(M4Q_SCREEN)) continue;
+        m4q_tend_all();
+        *q4 = (id<MTL4CommandQueue>)mtl4_queue;
+    }
 }
 
 // --- TLAB bump allocator (replaces Metal 3 setBytes) ---
@@ -945,6 +983,9 @@ static MTL4PrimitiveAccelerationStructureDescriptor *rt_bottom4(
             u64 vlen = g[11] ? g[11] : (vb.length - g[1]);
             if (g[1] + vlen > vb.length) vlen = vb.length - g[1];
             d.vertexBuffer = MTL4BufferRangeMake(vb.gpuAddress + g[1], vlen);
+        } else if (vb) {
+            // Built with no triangle; Metal asks for an address that is not 0 there too (HybridMac's, by way of Hayt).
+            d.vertexBuffer = MTL4BufferRangeMake(vb.gpuAddress, vb.length);
         }
         d.vertexStride = (NSUInteger)g[2];
         d.vertexFormat = (MTLAttributeFormat)g[3];

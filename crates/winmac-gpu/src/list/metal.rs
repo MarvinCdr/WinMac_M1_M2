@@ -3282,6 +3282,9 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
             let before = ((b.second >> 32) as u32) & 0x01ff_ffff;
             let after = (b.last as u32) & 0x01ff_ffff;
             if pure_tex_read(before) && pure_tex_read(after) {
+                if beside_pixels() {
+                    with_state(this, |r| note_pixels(&mut r.current.stream));
+                }
                 continue;
             }
             need_barrier = true;
@@ -3467,6 +3470,13 @@ const SCOPE_ALL: u64 = SCOPE_DISPATCH | SCOPE_BLIT | SCOPE_ACCEL | SCOPE_RENDER;
 const SCOPE_VIS_DEVICE: u64 = 1 << 8;
 /// A barrier from one read to another ([`group_chains`]): no vertex work has to wait for it by itself.
 const SCOPE_CHAINED: u64 = 1 << 9;
+/// Of the drawing after the barrier only the pixels wait ([`beside_pixels`]).
+const SCOPE_PIXELS: u64 = 1 << 10;
+/// No barrier, and with no stages: the compute work (1) and the work for vertices (2) after it wait for the drawing
+/// before it ([`beside_pixels`]).
+const SCOPE_NOTE: u64 = 1 << 11;
+const NOTE_COMPUTE: u64 = 1;
+const NOTE_GEOMETRY: u64 = 2;
 
 #[cfg(windows)]
 const _: () = {
@@ -3637,6 +3647,63 @@ pub(crate) fn barrier_chains() -> u8 {
     })
 }
 
+/// `WINMAC_MTL4_BESIDE_PIXELS` is on (`tools/metal/bridge/beside-pixels.h`): compute work does not wait for the passes
+/// before it by itself, so the barriers left out because every encoder waited anyway are noted.
+pub(crate) fn beside_pixels() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("WINMAC_MTL4_BESIDE_PIXELS").is_ok_and(|v| !matches!(v.trim(), "" | "0"))
+            && std::env::var("WINMAC_METAL4_CMD").as_deref() != Ok("0")
+    })
+}
+
+/// Everything after this waits for the drawing before it.
+pub(crate) fn note_pixels(s: &mut Stream) {
+    s.barrier_scoped((NOTE_COMPUTE | NOTE_GEOMETRY) * SCOPE_NOTE);
+}
+
+/// Whether work of `sync` may come before the pixels: all but what is known to be theirs, compute work, copies and builds.
+fn sync_has_geometry(sync: u32) -> bool {
+    const PIXELS: u32 = 0x10 | 0x20 | 0x40 | 0x400;
+    sync & !(PIXELS | BARRIER_SYNC_COMPUTE | BARRIER_SYNC_COPY | BARRIER_SYNC_CLEAR_UAV | BARRIER_SYNC_ACCEL) != 0
+}
+
+/// What a record that is left out ([`enhanced_record_is_noop`]) still says about drawing before it: the stages after it
+/// come after what the stages before it waited for. One with no stage before or after, as where memory goes from one
+/// texture to another, is taken to be about everything.
+fn noop_note(sync_before: u32, sync_after: u32) -> u64 {
+    if sync_after == BARRIER_SYNC_SPLIT {
+        return 0; // its other half comes
+    }
+    if sync_before == BARRIER_SYNC_NONE || sync_after == BARRIER_SYNC_NONE {
+        return NOTE_COMPUTE | NOTE_GEOMETRY;
+    }
+    if sync_to_scope(sync_before) & SCOPE_RENDER == 0 {
+        return 0;
+    }
+    let compute = sync_to_scope(sync_after) & !SCOPE_RENDER != 0;
+    u64::from(compute) * NOTE_COMPUTE | u64::from(sync_has_geometry(sync_after)) * NOTE_GEOMETRY
+}
+
+/// The [`noop_note`]s of `groups` together, 0 when there is none.
+///
+/// # Safety
+/// As [`group_textures`], for groups it has read.
+unsafe fn group_notes(groups: &[BarrierGroup]) -> u64 {
+    let mut note = 0;
+    for g in groups {
+        let len = if g.kind == GROUP_TEXTURE { TEXTURE_RECORD.0 } else { BUFFER_RECORD.0 };
+        for i in 0..g.count as usize {
+            // SAFETY: `g.count` records of `len` bytes that begin with their syncs and accesses.
+            let [sb, sa, ab, aa] = unsafe { g.records.add(i * len).cast::<[u32; 4]>().read_unaligned() };
+            if enhanced_record_is_noop(sb, sa, ab, aa) || record_scope(sb, ab) == 0 || record_scope(sa, aa) == 0 {
+                note |= noop_note(sb, sa);
+            }
+        }
+    }
+    note
+}
+
 /// The scopes of the read-to-read records of `groups` that give a resource to stages which did not read it before
 /// (those only), 0 when there is none: of the records with no pass before, and of those with one. Apart, so that they
 /// do not read as one barrier from passes to passes, which would end the overlap of passes.
@@ -3723,6 +3790,7 @@ unsafe fn group_textures(groups: &[BarrierGroup]) -> Result<(Vec<This>, [u64; 2]
     let mut before_scope = 0u64;
     let mut after_scope = 0u64;
     let mut vis_device = false;
+    let mut geometry = false;
     for g in groups {
         let (len, at, which) = match g.kind {
             GROUP_TEXTURE => (TEXTURE_RECORD.0, TEXTURE_RECORD.1, 0),
@@ -3755,6 +3823,7 @@ unsafe fn group_textures(groups: &[BarrierGroup]) -> Result<(Vec<This>, [u64; 2]
                     need_barrier = true;
                     before_scope |= bs;
                     after_scope |= as_;
+                    geometry |= bs & SCOPE_RENDER != 0 && as_ & SCOPE_RENDER != 0 && sync_has_geometry(sync_after);
                     if !access_is_pure_read(access_before) {
                         vis_device = true;
                     }
@@ -3767,7 +3836,9 @@ unsafe fn group_textures(groups: &[BarrierGroup]) -> Result<(Vec<This>, [u64; 2]
             }
         }
     }
-    let scope = (before_scope & 0xf) | ((after_scope & 0xf) << 4) | if vis_device { SCOPE_VIS_DEVICE } else { 0 };
+    let scope = (before_scope & 0xf) | ((after_scope & 0xf) << 4)
+        | if vis_device { SCOPE_VIS_DEVICE } else { 0 }
+        | if !geometry && before_scope & after_scope & SCOPE_RENDER != 0 { SCOPE_PIXELS } else { 0 };
     Ok((textures, records, need_barrier, scope))
 }
 
@@ -4116,6 +4187,13 @@ fn barrier_groups_ordered(this: This, count: u32, groups: *const u8) {
             GROUP_COUNTS[2].fetch_add(records[0], Ordering::Relaxed);
             GROUP_COUNTS[3].fetch_add(records[1], Ordering::Relaxed);
             let twinned = !twins.is_empty();
+            if beside_pixels() {
+                // SAFETY: as above.
+                let note = unsafe { group_notes(groups) };
+                if note != 0 {
+                    with_state(this, |r| r.current.stream.barrier_scoped(note * SCOPE_NOTE));
+                }
+            }
             if barrier_chains() != 0 && barrier_groups_scoped() {
                 // SAFETY: as above.
                 for chained in unsafe { group_chains(groups) } {
@@ -5970,6 +6048,22 @@ mod tests {
         ];
         // SAFETY: the records above.
         assert_eq!(unsafe { group_written(&groups) }, [0x1000 as This, 0x5000 as This]);
+    }
+
+    /// What is left out of the barriers is noted for work that no longer waits for the pixels by itself.
+    #[test]
+    fn a_barrier_left_out_says_what_waits_for_drawing() {
+        const PIXEL: u32 = 0x10;
+        const VERTEX: u32 = 0x8;
+        let all = NOTE_COMPUTE | NOTE_GEOMETRY;
+        assert_eq!(noop_note(PIXEL, BARRIER_SYNC_COMPUTE), NOTE_COMPUTE, "a target read by pixels, then by compute work");
+        assert_eq!(noop_note(PIXEL, VERTEX), NOTE_GEOMETRY, "then by vertices");
+        assert_eq!(noop_note(PIXEL, PIXEL), 0, "pixels wait for pixels anyway");
+        assert_eq!(noop_note(BARRIER_SYNC_COMPUTE, VERTEX), 0, "no drawing before it");
+        assert_eq!(noop_note(BARRIER_SYNC_NONE, BARRIER_SYNC_COMPUTE), all);
+        assert_eq!(noop_note(PIXEL, BARRIER_SYNC_NONE), all);
+        assert_eq!(noop_note(PIXEL, BARRIER_SYNC_SPLIT), 0);
+        assert_eq!(noop_note(BARRIER_SYNC_ALL, BARRIER_SYNC_ALL), all);
     }
 
     /// `WINMAC_METAL_BARRIER_CHAINS`: only a read that goes to other stages is chained, and never passes to passes.

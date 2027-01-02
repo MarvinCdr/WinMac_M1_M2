@@ -1303,10 +1303,17 @@ fn barrier_after_pipes() -> &'static std::collections::HashSet<String> {
     })
 }
 
-/// Compute programs that read past the end of a view and count on the zeros D3D12 and the console give there. Both
-/// spread the light of the irradiance cache and read a probe's record at the index that stands for no probe, behind
-/// the last one: `CS_IrradianceCache_SpatialFilter_Separable`, `CS_IrradianceCache_ShadeCopy`.
-const READ_PAST_THE_END: [&str; 2] = ["24da8a76ee9d2bda", "655606bde02cfb00"];
+/// Compute programs that read past the end of a view and count on the zeros D3D12 and the console give there: they read
+/// (some write) a probe's record at the index that stands for no probe. The first two were found here
+/// (`CS_IrradianceCache_SpatialFilter_Separable`, `CS_IrradianceCache_ShadeCopy`); the others are Florida Driving Sim's
+/// list: the rest of the irradiance cache and its probes, the screen probes, the light mixer, and the reflections'
+/// resolves, which look the same records up.
+const READ_PAST_THE_END: [&str; 19] = [
+    "24da8a76ee9d2bda", "655606bde02cfb00", "09b5889f51b2bf19", "4a1a6cda9de2974b", "27eda70a9b51b1b7",
+    "0a5d4f9047b3dce4", "b538852f58c99307", "3c689ab2500fde4d", "39f0e9aeb156a61c", "75aa1158d1443760",
+    "b48d48f8304e5bd3", "ab619d0b7b7684d2", "6a62009bc6a4146e", "b957ea3d24638c72", "f433b6fdb97c62b6",
+    "a6478bc7f3711c07", "bb85ae39b74872a7", "3b91b8b7fbd36f87", "4be59685cba35bdf",
+];
 
 /// `WINMAC_METAL_BOUNDS_FOR=particles`: the particle effects' programs (`ptfx_VS`, `ptfx_PS_alphathreshold_mv_uvdistort`
 /// and its `_nolocallights` and `AlphaPrepass` variants). In one mission, with the checks out, their reads and writes
@@ -1529,13 +1536,13 @@ mod tests {
             assert!(parse_bounds_for(none).is_empty(), "{none:?}");
         }
         let known = parse_bounds_for(" 1 ");
-        assert!(known.len() == 2 && READ_PAST_THE_END.iter().all(|h| known.contains(*h)));
+        assert!(known.len() == READ_PAST_THE_END.len() && READ_PAST_THE_END.iter().all(|h| known.contains(*h)));
         let list = parse_bounds_for("24DA8A76EE9D2BDA, 0123456789abcdef");
         assert!(list.len() == 2 && list.contains("24da8a76ee9d2bda") && !list.contains("655606bde02cfb00"));
         let particles = parse_bounds_for("particles");
         assert!(particles.len() == PARTICLES_PAST_THE_END.len() && PARTICLES_PAST_THE_END.iter().all(|h| particles.contains(*h)));
         let both = parse_bounds_for("1,particles,0123456789abcdef");
-        assert_eq!(both.len(), 2 + PARTICLES_PAST_THE_END.len() + 1);
+        assert_eq!(both.len(), READ_PAST_THE_END.len() + PARTICLES_PAST_THE_END.len() + 1);
     }
 
     #[test]

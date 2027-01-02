@@ -1,7 +1,8 @@
 // Tile size per render pass. Some passes are faster with 16x16 or 32x16 tiles than with the default 32x32, others are much
 // slower, so there's a table. The picture is the same either way.
 //
-// WINMAC_METAL_TILE_KINDS=1: use the table. Measured on an M3 Max only (Apple family 9).
+// WINMAC_METAL_TILE_KINDS=1: use the table. Measured on an M3 Max only (Apple family 9). M1 and M2 (families 7 and 8) go by
+// tile_small_early() instead, by kind and not by exact size: surveyed on an M2 Pro at 848x480.
 // WINMAC_METAL_TILE_SURVEY=1: time every pass in all three sizes, for making a table for another chip. Needs
 // WINMAC_METAL_GPU_TIMES=1. Logs every 30 s: mean ms, mean of squares and count for 32x32, 16x16 and 32x16.
 
@@ -78,11 +79,35 @@ static int tile_kinds_on(void)
     });
     return on;
 }
+// M1 and M2: whether a pass is faster in 16x16 tiles. M2 Pro, ms a pass, 32x32 -> 16x16: 6 targets and depth with 128 draws
+// or more 0.529 -> 0.429, with 32 to 127 0.360 -> 0.325; 1 target and depth, 8 to 31 draws 0.132 -> 0.103; 64x64 with
+// depth 0.251 -> 0.147; 160x90 with 3 targets 0.162 -> 0.102. Slower: shadow maps (1280x5120 0.161 -> 0.309), 2 targets,
+// anything at the screen's size. ZverDVD found the same three main kinds on an M1 Max at 1280x720.
+static int tile_small_early(u64 width, u64 height, uint32_t colors, uint32_t depth, uint32_t draws)
+{
+    const u64 area = width * height;
+    if (!depth) return draws == 0 && (colors == 1 || colors == 3) && area <= 65536;
+    if (width == 64 && height == 64) return colors == 1 && draws >= 1;
+    // The sizes the world is drawn at: under 1280x720, and not a square map.
+    if (width <= height || area < 160000 || area > 1280 * 720) return 0;
+    return (colors == 6 && draws >= 1) || (colors == 1 && draws >= 1) || colors == 3;
+}
+static int tile_early_family(void)
+{
+    static int early;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+        early = gpu && ![gpu supportsFamily:(MTLGPUFamily)1009];
+    });
+    return early;
+}
 // 0 if the pass isn't in the table.
 static uint32_t tile_kinds_side(const u64 *o, const u64 *w, u64 from, u64 words)
 {
     if (!tile_kinds_on()) return 0;
     const uint32_t k = tile_kind(o, w, from, words), draws = k >> 7 & 31, inst = k >> 12;
+    if (tile_early_family()) return tile_small_early(o[48], o[49], k >> 2 & 15, k >> 6 & 1, draws / 2) ? 2 : 0;
     const u64 key[6] = { o[48], o[49], k >> 2 & 15, k >> 6 & 1, draws / 2, (u64)(inst >= 3) + (inst >= 11) };
     for (size_t i = 0; i < sizeof(tile_kinds) / sizeof(*tile_kinds); i++) {
         int same = 1;

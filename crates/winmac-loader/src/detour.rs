@@ -258,7 +258,7 @@ fn reach(target: usize, hook: usize) -> Result<i32, DetourError> {
 /// before the title runs).
 pub unsafe fn replace(target: usize, entry: &[u8], hook: usize) -> Result<(), DetourError> {
     let len = entry.len();
-    if !(5..=MAX_DISPLACED).contains(&len) {
+    if len < 5 {
         return Err(DetourError::Length(len));
     }
     // SAFETY: mapped code, by contract.
@@ -502,6 +502,16 @@ mod tests {
         let target = function(5);
         // SAFETY: the five bytes are the whole `mov`, and nothing runs them now.
         unsafe { replace(target, &[0xB8, 5, 0, 0, 0], nine as *const () as usize) }.unwrap();
+        assert_eq!(call(target), 9);
+    }
+
+    #[test]
+    fn a_replacement_may_name_more_bytes_than_a_detour_keeps() {
+        let target = function(5);
+        // SAFETY: the page behind the function is ours, and nothing runs it now.
+        let entry = unsafe { std::slice::from_raw_parts(target as *const u8, MAX_DISPLACED + 6) }.to_vec();
+        // SAFETY: as above; the bytes are the function's and what is behind it.
+        unsafe { replace(target, &entry, nine as *const () as usize) }.unwrap();
         assert_eq!(call(target), 9);
     }
 

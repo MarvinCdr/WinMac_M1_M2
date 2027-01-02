@@ -813,7 +813,7 @@ impl MetalHeap {
     pub(crate) fn show(&self, index: u32, key: u64, t: &Arc<crate::metal::texture::MetalTexture>) {
         let i = index as usize;
         let mut stripe = self.slot_locks[(i >> 8) & (SLOT_LOCKS - 1)].lock().unwrap();
-        crate::metal::texture::add_slot(t);
+        crate::metal::texture::add_slot(t, None);
         assert!(stripe.textures.insert(index, t.clone()).is_none());
         self.tex_bits[i >> 6].fetch_or(1 << (i & 63), Ordering::Release);
         self.keys[i].store(key, Ordering::Release);
@@ -2177,6 +2177,63 @@ pub(crate) fn own() -> Option<&'static MetalHeap> {
 /// Live heap twins by pinned `Arc::as_ptr` address (`Weak` so upgrading is
 /// memory-safe and a moved stack value can never be registered).
 static LIVE: Mutex<Option<HashMap<usize, Weak<MetalHeap>>>> = Mutex::new(None);
+/// Diagnostics: whether `<file>.now` of `WINMAC_METAL_GPU_LEDGER=<file>` is there ([`dump_slots`], now).
+pub(crate) fn slots_asked() -> bool {
+    static FILE: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        let mut file = std::env::var_os("WINMAC_METAL_GPU_LEDGER").filter(|p| !p.is_empty())?;
+        file.push(".now");
+        Some(file)
+    })
+    .as_ref()
+    .is_some_and(|f| std::path::Path::new(f).exists())
+}
+
+/// Diagnostics (`WINMAC_METAL_GPU_LEDGER=<file>`), at the first GPU error: `<file>.slots`, what each descriptor and each
+/// page-table pair names. Lines: heap slot gpu view metadata wrap key flags (t typed view, x texture, l written late,
+/// f its wrap went; p a pair of title pages).
+pub(crate) fn dump_slots() {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("WINMAC_METAL_GPU_LEDGER").filter(|p| !p.is_empty()) else { return };
+    let mut path = std::path::PathBuf::from(path).into_os_string();
+    path.push(".slots");
+    let Ok(file) = std::fs::File::create(path) else { return };
+    let mut out = std::io::BufWriter::new(file);
+    let heaps: Vec<Arc<MetalHeap>> = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        live.iter().flatten().filter_map(|(_, w)| w.upgrade()).collect()
+    };
+    for h in heaps.iter().filter(|h| !h.sampler) {
+        let heap = Arc::as_ptr(h) as usize;
+        let pairs = if h.memory.is_some() { pages::PAIR_ENTRIES as usize } else { 0 };
+        for i in 0..h.count as usize + pairs {
+            // SAFETY: inside our entries (`Table` keeps its pairs after the slots).
+            let e = unsafe { h.entries.add(i).read_volatile() };
+            if e == Entry::default() {
+                continue;
+            }
+            if i >= h.count as usize {
+                let _ = writeln!(out, "{heap:x} {i} {:x} {:x} {:x} 0 0 p", e.gpu, e.view, e.metadata);
+                continue;
+            }
+            let bit = |bits: &[AtomicU64], name| if bits[i >> 6].load(Ordering::Relaxed) >> (i & 63) & 1 != 0 { name } else { "" };
+            let key = h.keys[i].load(Ordering::Relaxed);
+            let _ = writeln!(
+                out,
+                "{heap:x} {i} {:x} {:x} {:x} {} {key:x} -{}{}{}{}",
+                e.gpu,
+                e.view,
+                e.metadata,
+                h.slot_wraps[i].load(Ordering::Relaxed),
+                bit(&h.typed_bits, "t"),
+                bit(&h.tex_bits, "x"),
+                bit(&h.late_bits, "l"),
+                if key == FORGOTTEN_KEY { "f" } else { "" },
+            );
+        }
+    }
+}
+
 /// Sharded by wrap instance id: the `(twin, chunk)` 1,024-slot chunks that
 /// contain slots made from that wrap (`forget_uses` scans each chunk's
 /// `slot_wraps` under `BUILDING.write()`).

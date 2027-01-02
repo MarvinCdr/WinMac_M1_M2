@@ -648,6 +648,125 @@ fn the_rain_layer_goes_over_the_upscaled_picture() {
     }
 }
 
+/// Compute work that reads what a slow pass before it draws takes the finished picture where a barrier says so, straight
+/// after the pass and in an encoder that already runs beside it (`WINMAC_MTL4_BESIDE_PIXELS`), with a dispatch that
+/// has nothing to do with the pass between the two. How many frames went wrong without a barrier is told only: with
+/// the switch that shows that the work really overlaps.
+#[cfg(winmac_dxc_metal)]
+#[test]
+fn compute_work_after_a_barrier_reads_what_the_pass_before_it_drew() {
+    use winmac_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    let name = "compute_work_after_a_barrier_reads_what_the_pass_before_it_drew";
+    let Some(m) = bridge(name) else { return };
+    let compute = match m.compute_pipeline(BINDING) {
+        Ok(p) => p,
+        Err(e) if e.contains("WINMAC_MSC_LIB") => {
+            println!("SKIPPED {name}: {e}");
+            return;
+        }
+        Err(e) => panic!("pipeline: {e}"),
+    };
+    let layout = RootLayout {
+        params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::Pixel }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    let vertex = with_root_signature(DRAW_VS, &layout.for_stage(Visibility::Vertex).serialize()).unwrap();
+    let pixel = with_root_signature(DRAW_PS, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+    const RGBA16_FLOAT: u64 = 115;
+    const SIDE: u32 = 1024;
+    // Every layer is added to what lies below it, so none may be left out.
+    const LAYERS: u32 = 1536;
+    let mut targets = RenderTargets { samples: 1, topology: 3, ..Default::default() };
+    targets.colors[0] = RGBA16_FLOAT;
+    targets.blend[0] = blend_word(true, [1, 1, 0], [1, 1, 0], 15);
+    let draw = m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[]).expect("render pipeline");
+    let texture = |side: u32| {
+        let side = side.into();
+        m.texture(TextureArgs { kind: 2, format: RGBA16_FLOAT, width: side, height: side, usage: 1 | 4, storage: 0, ..Default::default() })
+            .expect("texture")
+    };
+    let (target, still) = (texture(SIDE), texture(4));
+    // 1.5 as halves.
+    let mut texels = [0x3E00u16; 64];
+    m.texture_region(still.handle, true, (4, 4), texels.as_mut_ptr().cast(), 32);
+    let sampler = m
+        .sampler(SamplerArgs { min: 1, mag: 1, lod_max: u64::from(f32::MAX.to_bits()), normalized: 1, ..Default::default() })
+        .expect("sampler");
+    let (heap, samplers, data) = (Memory::new(1 << 16), Memory::new(1 << 16), Memory::new(1 << 20));
+    let (wh, ws, wd) = (
+        m.wrap(heap.at, heap.len).unwrap(),
+        m.wrap(samplers.at, samplers.len).unwrap(),
+        m.wrap(data.at, data.len).unwrap(),
+    );
+    const OUT: u64 = 0x2000;
+    const BESIDE: u64 = 0x9000;
+    // SAFETY: both heaps hold well over 8 entries of 24 bytes.
+    unsafe {
+        let views = heap.at.cast::<Entry>();
+        views.add(4).write(Entry { gpu: 0, view: still.resource_id, metadata: 0 });
+        views.add(5).write(Entry { gpu: 0, view: target.resource_id, metadata: 0 });
+        views.add(6).write(Entry { gpu: wd.gpu + BESIDE, view: 0, metadata: 256 });
+        views.add(7).write(Entry { gpu: wd.gpu + OUT, view: 0, metadata: 256 });
+        samplers.at.cast::<Entry>().add(3).write(Entry { gpu: sampler.resource_id, view: 0, metadata: 0 });
+    }
+    let arguments = |view: u32, out: u32| {
+        let mut a = [0u8; 128];
+        for (i, v) in [view, 3, out].iter().enumerate() {
+            a[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for (i, offset) in [0x5000u64, 0x6000, 0x3000, 0x8000, 0x4000, 0x7000].iter().enumerate() {
+            a[64 + i * 8..72 + i * 8].copy_from_slice(&(wd.gpu + offset).to_le_bytes());
+        }
+        // The static sampler's table, after the six root views.
+        a[112..120].copy_from_slice(&(ws.gpu + (3 * size_of::<Entry>()) as u64).to_le_bytes());
+        a
+    };
+    // The picture's value changes from frame to frame: a read ahead of the pass sees the one before.
+    let frame = |n: u32, beside: bool, barrier: bool| -> bool {
+        let layer = if n % 2 == 0 { 1.0f32 } else { 0.5 } / 1024.0;
+        data.words()[OUT as usize / 4..OUT as usize / 4 + 64].fill(0);
+        data.words()[BESIDE as usize / 4..BESIDE as usize / 4 + 64].fill(0);
+        let mut s = Stream::default();
+        let run = |s: &mut Stream, view: u32, out: u32| {
+            s.dispatch(compute.handle, compute.threads, (wh.handle, ws.handle), &arguments(view, out), [1, 1, 1]);
+        };
+        run(&mut s, 4, 6);
+        let attachment = stream::Attachment { texture: target.handle, load: 1, ..Default::default() };
+        s.pass(&[(attachment, [0.0; 4])], None, None, (SIDE, SIDE), 1, 1);
+        // Its programs write to nothing but the target.
+        s.render_pipeline(draw.handle, 0);
+        s.raster(0, 0, 0, [0.0; 3], 0);
+        s.viewports(&[[0.0, 0.0, SIDE as f32, SIDE as f32, 0.0, 1.0]]);
+        s.scissors(&[[0, 0, SIDE, SIDE]]);
+        let colour: Vec<u8> = [layer; 4].iter().flat_map(|c| c.to_le_bytes()).collect();
+        s.args(stream::RenderStage::Fragment, (0, 0), &colour);
+        s.draw(3, 0, 3, LAYERS, 0);
+        s.end_pass();
+        if beside {
+            run(&mut s, 4, 6);
+        }
+        if barrier {
+            // From drawing to compute, with what the caches hold.
+            s.barrier_scoped(8 | 1 << 4 | 1 << 8);
+        }
+        run(&mut s, 5, 7);
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(20)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        let right = |at: u64, value: f32| (0..64).all(|i| data.words()[at as usize / 4 + i] == (2.0 * value).to_bits());
+        assert!(right(BESIDE, 1.5), "frame {n}: the work that has nothing to do with the pass");
+        right(OUT, layer * LAYERS as f32)
+    };
+    let wrong = |beside: bool, barrier: bool| (0..12).filter(|&n| !frame(n, beside, barrier)).count();
+    assert_eq!(wrong(false, true), 0, "frames that read the picture before it was drawn, straight after the pass");
+    assert_eq!(wrong(true, true), 0, "frames that read the picture before it was drawn, after work beside the pass");
+    println!("{name}: 24 frames right; without a barrier {} and {} of 12 wrong", wrong(false, false), wrong(true, false));
+    for h in [wh.handle, ws.handle, wd.handle, target.handle, still.handle, sampler.handle, compute.handle, draw.handle] {
+        m.release(h);
+    }
+}
+
 #[cfg(winmac_dxc_metal)]
 const DRAW_INPUT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-input.dxil"));
 

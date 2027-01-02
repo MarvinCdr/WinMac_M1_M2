@@ -882,6 +882,9 @@ impl Lower<'_> {
             }
             // (A lane writes only its own vertex and primitive, slot `thread`,
             // as without the pull: no other slots to take.)
+            if self.pull_once_begin() {
+                return Ok(());
+            }
             let first = self.pull_base().3;
             self.pull_indices([first; 3]);
             return Ok(());
@@ -905,6 +908,10 @@ impl Lower<'_> {
     pub(super) fn emit_indices(&mut self, e: &Export, guard: Option<V>) -> Result<(), Why> {
         let v = e.values[0].ok_or("a primitive export without its indices")?;
         let x = self.i32_of(v)?;
+        if self.pull_once.is_some() {
+            self.pull_once_export(x, guard);
+            return Ok(());
+        }
         let guard = if let Some((_, p_cnt)) = self.mesh_counts {
             let flat = self.mesh_thread();
             let in_bounds = self.s.m.cmp(self.cur, pred::IULT, flat, p_cnt);

@@ -173,7 +173,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
             ("The shapes of the world", ["WINMAC_METAL_MESH_PULL", "WINMAC_METAL_MESH_PULL_MORE", "WINMAC_METAL_PULL_ONE_ENC", "WINMAC_METAL_PULL_LEAN", "WINMAC_METAL_RECT_VERTEX"]),
             ("Shaders", ["WINMAC_LIGHT_SHADERS", "WINMAC_SHADER_CLEAN_PASSES"]),
             ("Controls and processor", ["WINMAC_INPUT_PRIORITY", "WINMAC_THREAD_PRIORITY", "WINMAC_SUBRENDER_WORKERS"]),
-            ("Against crashes and freezes", ["WINMAC_METAL_NULL_GUARD", "WINMAC_TITLE_GUARDS", "WINMAC_MTL4_PRESENT_WHEN_DONE"]),
+            ("Against crashes and freezes", ["WINMAC_METAL_NULL_GUARD", "WINMAC_TITLE_GUARDS", "WINMAC_STABILITY", "WINMAC_MTL4_PRESENT_WHEN_DONE"]),
             ("Full screen", ["WINMAC_METAL_DRAWABLE"])]
         case .memory: [
             ("How much memory to use", ["WINMAC_MEMORY_SAVER", "WINMAC_KEPT_MIPS_MB", "WINMAC_METAL_RT_KEEP_MB"]),
@@ -184,8 +184,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
             ("Shadows", ["WINMAC_GXML_directionalScreenSpaceShadowQuality", "WINMAC_GXML_ssroSampleCount", "WINMAC_GXML_shadowParticleShadows", "WINMAC_GXML_shadowLongShadows", "WINMAC_GXML_shadowAlphaTintedShadows"]),
             ("Water and fog", ["WINMAC_GXML_waterReflectionRes", "WINMAC_GXML_waterReflectionSSR", "WINMAC_GXML_volumetricsRaymarchResolutionUnclamped"])]
         case .testing: [
-            ("Not measured here yet", ["WINMAC_METAL_MESH_PULL_AHEAD", "WINMAC_MINMAX_ZERO_SIGN", "WINMAC_METAL_CLAMP_NO_SPLIT"]),
-            ("Tried on an M2 Pro: no gain", ["WINMAC_RCP_FAST", "WINMAC_METAL_TILE16", "WINMAC_MTL4_CLAMP_BARRIER", "WINMAC_METAL_RT_WORLD", "WINMAC_METAL_RT_GOOD_BUILD", "WINMAC_METAL_RT_FAST_TRACE", "WINMAC_METAL_RT_SKIP_STATIC_TLAS"]),
+            ("Not measured here yet", ["WINMAC_MINMAX_ZERO_SIGN", "WINMAC_METAL_CLAMP_NO_SPLIT"]),
+            ("Tried on an M2 Pro: no gain", ["WINMAC_RCP_FAST", "WINMAC_METAL_TILE16", "WINMAC_MTL4_CLAMP_BARRIER", "WINMAC_MTL4_BESIDE_PIXELS", "WINMAC_METAL_MESH_PULL_AHEAD", "WINMAC_METAL_RT_WORLD", "WINMAC_METAL_RT_GOOD_BUILD", "WINMAC_METAL_RT_FAST_TRACE", "WINMAC_METAL_RT_SKIP_STATIC_TLAS"]),
             ("Tried on an M2 Pro: the graphics chip failed", ["WINMAC_NOFENCE", "WINMAC_METAL_COPIES_IN_COMPUTE", "WINMAC_METAL_RT_TOP_REFIT"]),
             ("Tools and older fixes", ["WINMAC_TITLE_DUMP", "WINMAC_ARM64_MSC", "WINMAC_MTL4_RT_SYNC", "WINMAC_MTL4_RT_SIZE_DIRECT", "WINMAC_METAL_RT_ASK_PERCENT"])]
         default: []
@@ -274,7 +274,8 @@ struct Advice {
         a("THREAD_PRIORITY", "record_high", .maybe, .unknown, .unknown, "ZverDVD measured 59 to 53 ms on an M1 Max. An M2 Pro waits for its graphics chip, so expect less."),
         a("SUBRENDER_WORKERS", nil, .unknown, .unknown, .unknown, "ZverDVD uses one for each performance core. Not compared here."),
         a("METAL_NULL_GUARD", "1", .yes, .yes, .unknown, "Our sessions with Faster meshes had it on, without graphics errors. It costs no speed we could see."),
-        a("TITLE_GUARDS", "1", .maybe, .maybe, .maybe, "New. Repairs three faults in the game itself. Checked against the game’s code, not in play yet."),
+        a("TITLE_GUARDS", "1", .maybe, .maybe, .maybe, "Repairs five faults in the game itself. Checked against the game’s code. On by itself."),
+        a("STABILITY", "1", .maybe, .maybe, .maybe, "Fixes found by Florida Driving Sim and PengVIn. On an M2 Pro all sixteen go in and the speed stays the same. They do not depend on the chip. On by itself."),
         a("MTL4_PRESENT_WHEN_DONE", "1", .maybe, .yes, .unknown, "After it, 12 minutes without the 4-second freezes of the session before. One pause on entering the world was still seen with 6.5x frame generation."),
         a("METAL_DRAWABLE", "game", .unknown, .unknown, .unknown, "Only matters in full screen. Not measured."),
         // Memory and loading
@@ -302,12 +303,13 @@ struct Advice {
         a("GXML_waterReflectionSSR", "false", .maybe, .maybe, .taste, "Part of our lighter set. Not measured by itself."),
         a("GXML_volumetricsRaymarchResolutionUnclamped", nil, .taste, .taste, .taste, "Leave it off for speed."),
         // Testing
-        a("METAL_MESH_PULL_AHEAD", nil, .unknown, .unknown, .useless, "Takes 512 MB more. ZverDVD could not show a gain.", .large),
+        a("MTL4_BESIDE_PIXELS", nil, .unknown, .no, .unknown, "No gain on an M2 Pro in two runs of a fixed route: the game itself asks for nearly all of the waits."),
+        a("METAL_MESH_PULL_AHEAD", nil, .unknown, .no, .useless, "No gain on an M2 Pro on a fixed route, and it takes 512 MB more. ZverDVD could not show one either.", .large),
         a("MINMAX_ZERO_SIGN", nil, .unknown, .unknown, .unknown, "Only if you see lone black or white specks."),
         a("METAL_CLAMP_NO_SPLIT", nil, .unknown, .unknown, .unknown, "Only acts on the older Metal 3 path. No clear gain in ZverDVD."),
         a("RCP_FAST", nil, .maybe, .no, .unknown, "ZverDVD measured 1.0 to 1.5 ms on an M1 Max. Here 17.9 fps with it against 20.1, on another route."),
         a("METAL_TILE16", nil, .no, .no, .unknown, "Does nothing on the Metal 4 path WinMac uses here."),
-        a("MTL4_CLAMP_BARRIER", nil, .unknown, .no, .unknown, "No gain in 7 minutes of comparisons."),
+        a("MTL4_CLAMP_BARRIER", nil, .unknown, .no, .unknown, "No gain in 7 minutes of comparisons, nor on a fixed route."),
         a("METAL_RT_WORLD", nil, .unknown, .no, .unknown, "Faster in a bench, no gain in four sessions of play."),
         a("METAL_RT_GOOD_BUILD", nil, .unknown, .no, .unknown, "Rays 3 to 10 % faster, structures 7 times slower to build."),
         a("METAL_RT_FAST_TRACE", nil, .unknown, .no, .unknown, "No gain, and rooms looked yellow-green in one session."),

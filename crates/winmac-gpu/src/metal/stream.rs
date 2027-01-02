@@ -546,7 +546,9 @@ impl Stream {
     pub(crate) fn barrier_held(&mut self, flags: u64) {
         if let Some(at) = self.held {
             // The one held also covers these stages and this visibility.
-            self.words[at + 1] |= flags;
+            const PIXELS: u64 = 1 << 10; // `SCOPE_PIXELS`: only where both say so
+            let both = self.words[at + 1] & flags & PIXELS;
+            self.words[at + 1] = (self.words[at + 1] | flags) & !PIXELS | both;
             return;
         }
         // Recorded as [`Stream::push`] does, without ending the run: it may be taken out again.

@@ -235,6 +235,7 @@ mod tests {
             id: 0xb000_0000 + n * 64,
             size: 0,
             submitted: std::sync::atomic::AtomicBool::new(true),
+            mutated_epoch: AtomicU64::new(0),
         });
         std::mem::forget(object.clone());
         object
@@ -258,6 +259,8 @@ mod tests {
             updates: 0,
             places: None,
             compacted: None,
+            tlas_hash: None,
+            world: None,
         });
         std::mem::forget(built.clone());
         built
@@ -280,7 +283,7 @@ mod tests {
                 continue;
             }
             let copy = |n: u64| {
-                let range = Arc::new(Range { at: n * 48, len: 48, triangles: 1, stale: std::sync::atomic::AtomicBool::new(false) });
+                let range = Arc::new(Range { at: n * 48, len: 48, triangles: 1, stale: std::sync::atomic::AtomicBool::new(false), born: 0, bounds: std::sync::OnceLock::new() });
                 std::mem::forget(range.clone());
                 range
             };

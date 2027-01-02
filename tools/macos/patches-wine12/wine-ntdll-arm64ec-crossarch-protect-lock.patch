@@ -1,26 +1,27 @@
-# Avoid holding libcrossarchitecture.dll's global NotifyMemoryProtect spinlock
-# across syscall_NtProtectVirtualMemory for PAGE_READONLY / PAGE_READWRITE
-# transitions (such as write-watch page guards on non-executable GPU data pages).
+# Serialize Apple libcrossarchitecture.dll NotifyMemory* spinlock entry behind
+# a blocking SRWLOCK and avoid holding it across non-executable NtAllocateVirtualMemory
+# / NtProtectVirtualMemory syscalls (F0D1PM4GQF2, F0D0W9XF9RC, F0D0JBQN5P1).
 #
-# Under heavy multi-threaded streaming (400-550 VirtualProtect calls/frame),
-# holding CrossArch's global spinlock across Wine's virtual_mutex + macOS
-# mprotect inflates per-call latency from ~5.5 us to 9.7-21.4 us. Running the
-# syscall first and notifying pre/post back-to-back on success keeps
-# permission_tracker synchronized (and still invalidates JIT code if the range
-# was executable) while shrinking spinlock hold time ~25x. FEX and
-# PAGE_NOACCESS / executable transitions stay on the unchanged pre/post path.
+# libcrossarchitecture.dll!NotifyMemory{Alloc,Free,Protect} share a single non-fair
+# raw byte spinlock (yield loop). When >N_cores threads (e.g. 17 mimalloc pipeline/
+# pager/dstorage threads on a 16-core M4 Max) hit NtAllocate/FreeVirtualMemory
+# concurrently, the spinning waiters starve the lock holder for >120 s and trip the
+# title's 30 s watchdog. Wrapping entry in a blocking RTL_SRWLOCK keeps contending
+# threads asleep in __ulock_wait2 (0% CPU) while running non-executable alloc/protect
+# syscalls outside both locks shrinks hold time ~25x. FEX stays on the unchanged path.
 diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
-@@ -70,6 +70,7 @@ static void     (WINAPI *pUpdateProcessorInformation)(SYSTEM_CPU_INFORMATION*);
+@@ -70,6 +70,8 @@ static BYTE KiUserExceptionDispatcher_orig[16]; /* to 
  static BOOLEAN emulated_processor_features[PROCESSOR_FEATURE_MAX] = { [PF_AVX_INSTRUCTIONS_AVAILABLE] = TRUE };
  
  static BYTE KiUserExceptionDispatcher_orig[16]; /* to detect patching */
 +static BOOLEAN arm64ec_is_crossarch;
++static RTL_SRWLOCK crossarch_notify_lock = RTL_SRWLOCK_INIT;
  extern void KiUserExceptionDispatcher_thunk(void) asm("EXP+#KiUserExceptionDispatcher");
  
  static inline CHPE_V2_CPU_AREA_INFO *get_arm64ec_cpu_area(void)
-@@ -201,6 +202,13 @@ NTSTATUS arm64ec_process_init( HMODULE module )
+@@ -201,6 +203,13 @@ NTSTATUS arm64ec_process_init( HMODULE module )
      NTSTATUS status = STATUS_SUCCESS;
      CHPEV2_PROCESS_INFO *info = (CHPEV2_PROCESS_INFO *)(RtlGetCurrentPeb() + 1);
      const IMAGE_ARM64EC_METADATA *metadata = arm64ec_get_module_metadata( module );
@@ -34,29 +35,190 @@ diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
  
      __os_arm64x_dispatch_call_no_redirect = RtlFindExportedRoutineByName( module, "ExitToX64" );
      __os_arm64x_dispatch_fptr = RtlFindExportedRoutineByName( module, "DispatchJump" );
-@@ -811,6 +819,25 @@ NTSTATUS SYSCALL_API NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SI
+@@ -630,13 +639,36 @@ NTSTATUS SYSCALL_API NtAllocateVirtualMemory( HANDLE p
+                                               SIZE_T *size_ptr, ULONG type, ULONG protect )
+ {
+     BOOL is_current = RtlIsCurrentProcess( process );
++    BOOL lock_crossarch;
+     NTSTATUS status;
+ 
+     if (!enter_syscall_callback())
+         return syscall_NtAllocateVirtualMemory( process, ret, zero_bits, size_ptr, type, protect );
+ 
+     if (!*ret && (type & MEM_COMMIT)) type |= MEM_RESERVE;
++
++    /* Apple's libcrossarchitecture.dll!NotifyMemory{Alloc,Free,Protect} share a
++     * non-fair raw byte spinlock. For non-executable allocations, run the syscall
++     * outside both locks and serialize the back-to-back pre/post notification behind
++     * a blocking SRWLOCK so concurrent threads sleep instead of starving the holder. */
++    if (arm64ec_is_crossarch && is_current && pNotifyMemoryAlloc &&
++        (protect == PAGE_READWRITE || protect == PAGE_READONLY || protect == PAGE_NOACCESS))
++    {
++        status = syscall_NtAllocateVirtualMemory( process, ret, zero_bits, size_ptr, type, protect );
++        if (!status)
++        {
++            RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
++            pNotifyMemoryAlloc( *ret, *size_ptr, type, protect, FALSE, 0 );
++            pNotifyMemoryAlloc( *ret, *size_ptr, type, protect, TRUE, status );
++            RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
++        }
++        leave_syscall_callback();
++        return status;
++    }
+ 
++    lock_crossarch = arm64ec_is_crossarch && is_current && pNotifyMemoryAlloc;
++    if (lock_crossarch) RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
++
+     if (!is_current) send_cross_process_notification( process, CrossProcessPreVirtualAlloc,
+                                                       *ret, *size_ptr, 3, type, protect, 0 );
+     else if (pNotifyMemoryAlloc) pNotifyMemoryAlloc( *ret, *size_ptr, type, protect, FALSE, 0 );
+@@ -647,6 +679,7 @@ NTSTATUS SYSCALL_API NtAllocateVirtualMemory( HANDLE p
+                                                       *ret, *size_ptr, 3, type, protect, status );
+     else if (pNotifyMemoryAlloc) pNotifyMemoryAlloc( *ret, *size_ptr, type, protect, TRUE, status );
+ 
++    if (lock_crossarch) RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
+     leave_syscall_callback();
+     return status;
+ }
+@@ -655,13 +688,32 @@ NTSTATUS SYSCALL_API NtAllocateVirtualMemoryEx( HANDLE
+                                                 ULONG protect, MEM_EXTENDED_PARAMETER *parameters, ULONG count )
+ {
+     BOOL is_current = RtlIsCurrentProcess( process );
++    BOOL lock_crossarch;
+     NTSTATUS status;
+ 
+     if (!enter_syscall_callback())
+         return syscall_NtAllocateVirtualMemoryEx( process, ret, size_ptr, type, protect, parameters, count );
+ 
+     if (!*ret && (type & MEM_COMMIT)) type |= MEM_RESERVE;
++
++    if (arm64ec_is_crossarch && is_current && pNotifyMemoryAlloc &&
++        (protect == PAGE_READWRITE || protect == PAGE_READONLY || protect == PAGE_NOACCESS))
++    {
++        status = syscall_NtAllocateVirtualMemoryEx( process, ret, size_ptr, type, protect, parameters, count );
++        if (!status)
++        {
++            RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
++            pNotifyMemoryAlloc( *ret, *size_ptr, type, protect, FALSE, 0 );
++            pNotifyMemoryAlloc( *ret, *size_ptr, type, protect, TRUE, status );
++            RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
++        }
++        leave_syscall_callback();
++        return status;
++    }
+ 
++    lock_crossarch = arm64ec_is_crossarch && is_current && pNotifyMemoryAlloc;
++    if (lock_crossarch) RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
++
+     if (!is_current) send_cross_process_notification( process, CrossProcessPreVirtualAlloc,
+                                                       *ret, *size_ptr, 3, type, protect, 0 );
+     else if (pNotifyMemoryAlloc) pNotifyMemoryAlloc( *ret, *size_ptr, type, protect, FALSE, 0 );
+@@ -672,6 +724,7 @@ NTSTATUS SYSCALL_API NtAllocateVirtualMemoryEx( HANDLE
+                                                       *ret, *size_ptr, 3, type, protect, status );
+     else if (pNotifyMemoryAlloc) pNotifyMemoryAlloc( *ret, *size_ptr, type, protect, TRUE, status );
+ 
++    if (lock_crossarch) RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
+     leave_syscall_callback();
+     return status;
+ }
+@@ -712,11 +765,15 @@ NTSTATUS SYSCALL_API NtFreeVirtualMemory( HANDLE proce
+ NTSTATUS SYSCALL_API NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *size_ptr, ULONG type )
+ {
+     BOOL is_current = RtlIsCurrentProcess( process );
++    BOOL lock_crossarch;
+     NTSTATUS status;
+ 
+     if (!enter_syscall_callback())
+         return syscall_NtFreeVirtualMemory( process, addr_ptr, size_ptr, type );
+ 
++    lock_crossarch = arm64ec_is_crossarch && is_current && pNotifyMemoryFree;
++    if (lock_crossarch) RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
++
+     if (!is_current) send_cross_process_notification( process, CrossProcessPreVirtualFree,
+                                                       *addr_ptr, *size_ptr, 2, type, 0 );
+     else if (pNotifyMemoryFree) pNotifyMemoryFree( *addr_ptr, *size_ptr, type, FALSE, 0 );
+@@ -727,6 +784,7 @@ NTSTATUS SYSCALL_API NtFreeVirtualMemory( HANDLE proce
+                                                       *addr_ptr, *size_ptr, 2, type, status );
+     else if (pNotifyMemoryFree) pNotifyMemoryFree( *addr_ptr, *size_ptr, type, TRUE, status );
+ 
++    if (lock_crossarch) RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
+     leave_syscall_callback();
+     return status;
+ }
+@@ -765,7 +823,9 @@ static void notify_map_view_of_section( HANDLE handle,
+     if (!pNotifyMapViewOfSection) return;
+     if (!NtCurrentTeb()->Tib.ArbitraryUserPointer) return;
+     if (NtQuerySection( handle, SectionImageInformation, &info, sizeof(info), NULL )) return;
++    if (arm64ec_is_crossarch) RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
+     status = pNotifyMapViewOfSection( NULL, addr, NULL, size, alloc, protect );
++    if (arm64ec_is_crossarch) RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
+     if (NT_SUCCESS(status)) return;
+     NtUnmapViewOfSection( GetCurrentProcess(), addr );
+     *ret_status = status;
+@@ -806,11 +866,34 @@ NTSTATUS SYSCALL_API NtProtectVirtualMemory( HANDLE pr
+                                              ULONG new_prot, ULONG *old_prot )
+ {
+     BOOL is_current = RtlIsCurrentProcess( process );
++    BOOL lock_crossarch;
+     NTSTATUS status;
+ 
      if (!enter_syscall_callback())
          return syscall_NtProtectVirtualMemory( process, addr_ptr, size_ptr, new_prot, old_prot );
  
 +    /* Apple's libcrossarchitecture.dll!NotifyMemoryProtect holds a global spinlock
 +     * between its pre and post notifications. For PAGE_READONLY / PAGE_READWRITE
-+     * transitions (e.g. write-watch page guards on data pages), pre only updates
-+     * permission_tracker (and invalidates JIT cache if the range was executable),
-+     * while post only releases the spinlock. Run the syscall outside that spinlock
-+     * and notify only on success, keeping PAGE_NOACCESS/exec on the full pre/post path. */
++     * transitions (e.g. write-watch page guards on data pages), run the syscall
++     * outside both locks and notify back-to-back under crossarch_notify_lock. */
 +    if (arm64ec_is_crossarch && is_current && pNotifyMemoryProtect &&
 +        (new_prot == PAGE_READONLY || new_prot == PAGE_READWRITE))
 +    {
 +        status = syscall_NtProtectVirtualMemory( process, addr_ptr, size_ptr, new_prot, old_prot );
 +        if (!status)
 +        {
++            RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
 +            pNotifyMemoryProtect( *addr_ptr, *size_ptr, new_prot, FALSE, 0 );
 +            pNotifyMemoryProtect( *addr_ptr, *size_ptr, new_prot, TRUE, status );
++            RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
 +        }
 +        leave_syscall_callback();
 +        return status;
 +    }
 +
++    lock_crossarch = arm64ec_is_crossarch && is_current && pNotifyMemoryProtect;
++    if (lock_crossarch) RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
++
      if (!is_current) send_cross_process_notification( process, CrossProcessPreVirtualProtect,
                                                        *addr_ptr, *size_ptr, 2, new_prot, 0 );
      else if (pNotifyMemoryProtect) pNotifyMemoryProtect( *addr_ptr, *size_ptr, new_prot, FALSE, 0 );
+@@ -821,6 +904,7 @@ NTSTATUS SYSCALL_API NtProtectVirtualMemory( HANDLE pr
+                                                       *addr_ptr, *size_ptr, 2, new_prot, status );
+     else if (pNotifyMemoryProtect) pNotifyMemoryProtect( *addr_ptr, *size_ptr, new_prot, TRUE, status );
+ 
++    if (lock_crossarch) RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
+     leave_syscall_callback();
+     return status;
+ }
+@@ -907,9 +991,11 @@ NTSTATUS SYSCALL_API NtUnmapViewOfSection( HANDLE proc
+ 
+     if (is_current && pNotifyUnmapViewOfSection && enter_syscall_callback())
+     {
++        if (arm64ec_is_crossarch) RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
+         pNotifyUnmapViewOfSection( addr, FALSE, 0 );
+         status = syscall_NtUnmapViewOfSection( process, addr );
+         pNotifyUnmapViewOfSection( addr, TRUE, status );
++        if (arm64ec_is_crossarch) RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
+         leave_syscall_callback();
+         return status;
+     }
+@@ -923,9 +1009,11 @@ NTSTATUS SYSCALL_API NtUnmapViewOfSectionEx( HANDLE pr
+ 
+     if (is_current && pNotifyUnmapViewOfSection && enter_syscall_callback())
+     {
++        if (arm64ec_is_crossarch) RtlAcquireSRWLockExclusive( &crossarch_notify_lock );
+         pNotifyUnmapViewOfSection( addr, FALSE, 0 );
+         status = syscall_NtUnmapViewOfSectionEx( process, addr, flags );
+         pNotifyUnmapViewOfSection( addr, TRUE, status );
++        if (arm64ec_is_crossarch) RtlReleaseSRWLockExclusive( &crossarch_notify_lock );
+         leave_syscall_callback();
+         return status;
+     }

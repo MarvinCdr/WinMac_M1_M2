@@ -635,6 +635,7 @@ fn metal_prebuilt_tag() -> String {
         "WINMAC_METAL_MESH_PULL",
         "WINMAC_METAL_MESH_PULL_MORE",
         "WINMAC_METAL_PULL_LEAN",
+        "WINMAC_METAL_PULL_ONCE",
         "WINMAC_METAL_ARCHIVE_WRITE",
         "WINMAC_SHADER_REPLACE",
         "WINMAC_SHADER_REPLACE_DIR",

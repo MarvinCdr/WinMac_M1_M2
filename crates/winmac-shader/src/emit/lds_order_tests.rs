@@ -56,6 +56,7 @@ const ORDER: Mac = Mac {
     rcp_fast: false,
     mesh_pull: false,
     mesh_pull_clip: false,
+    mesh_pull_once: false,
     pull_keep: None,
     halves_order: false,
     fast_math: false,

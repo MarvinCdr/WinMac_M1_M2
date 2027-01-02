@@ -91,6 +91,10 @@ d WINMAC_PLACED_TWIN 1;           d WINMAC_AMBIENT_REFLECT_FLOOR 0.15
 d WINMAC_SKIP_PIPELINES '';      d WINMAC_HALVES_WHOLE_WAVE 1
 d WINMAC_ALPHA_LIGHT 0;          d WINMAC_RAY_SKIP activate,shadow
 d WINMAC_NULL_PAGE 1
+# Native ARM64 Wine (patches-wine12/ntdll-free-space-no-wait.patch): a question for a disk's free space waits 250 ms at
+# most for macOS, which at times took more than a minute while the world loaded. Applies to every Apple family;
+# measured on an M4 Max (family 9) only. 0 waits without a limit, as Wine does.
+if [ "${WINMAC_WINE_ARM64:-0}" = 1 ]; then d WINMAC_FREE_SPACE_FIX 1; fi
 d WINMAC_METAL_BC_CASTS 1
 d WINMAC_DSTORAGE_ORDER 1
 d WINMAC_AMBIENT_SKY 0.36,0.01,0.4
@@ -222,8 +226,7 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_METAL_ASYNC_RESIDENCY 1
   # The residency set is not attached to the queue but made resident after each commit. Attached, once the set passes
   # half its wired limit the driver unwires and rewires 8 to 12 GiB at submissions, 100 to 240 ms with the GPU idle.
-  # Detached, 0.4 to 1.7 GiB more stays wired. 0 turns it off.
-  d WINMAC_METAL_RESIDENCY_DETACH 1
+  # Detached, 0.4 to 1.7 GiB more stays wired. Set below, where the GPU's family is known: M1 and M2 keep it attached.
   # Shared buffer heaps of 32 MiB in place of 256. A new heap is wired when the set is committed, on the submit thread or
   # with its lock held, and the frame waits, the longer the larger the heap (Apple family 10). Other families are not
   # measured. The 16gb set has 64: on a 16 GB M5 Air 32 cut the waits too, and ran slower.
@@ -374,11 +377,23 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
     fg_family=0
   done
   if [ "$fg_family" = 1007 ] || [ "$fg_family" = 1008 ]; then
+    # A refitted top level loses instances on M1 and M2, and the third refit in a row fails on the graphics chip.
+    if [ "${WINMAC_METAL_RT_TOP_REFIT:-0}" != 0 ]; then
+      echo "WINMAC_METAL_RT_TOP_REFIT is left off: it fails on M1 and M2" >&2
+      export WINMAC_METAL_RT_TOP_REFIT=0
+    fi
+    # Detached, an M2 Pro (32 GB) had GPU address faults (iogpu=11) in 5 of about 9 runs of one route; attached, in 2 of
+    # about 20, at the same frame rate and with no more long frames. So rarer, not cured, and why is not known.
+    d WINMAC_METAL_RESIDENCY_DETACH 0
     d WINMAC_WIRE_OVERLAY_SMOOTH 0; d WINMAC_WIRE_OVERLAY_KNEE 1; d WINMAC_WIRE_OVERLAY_EDGE 0
   else
+    d WINMAC_METAL_RESIDENCY_DETACH 1
     d WINMAC_WIRE_OVERLAY_SMOOTH 1;   d WINMAC_WIRE_OVERLAY_KNEE 4;   d WINMAC_WIRE_OVERLAY_EDGE 1
   fi
   if [ "$fg_family" = 1010 ]; then d WINMAC_METALFX_FG_SPACING 1; else d WINMAC_METALFX_FG_SPACING 0; fi
+  # Passes over the screen make their pipelines when the title creates them, during loading: on a first drive the frame
+  # that first drew one waited up to 0.5 s for it. Applies to: Apple family 10, measured on an M5 Pro only. 0 turns it off.
+  if [ "$fg_family" = 1010 ]; then d WINMAC_SCREEN_PASS_EARLY 1; fi
   # 64-bit image maxima and minima (the title's hair and alpha prepasses) as Metal's own texture atomics, which Apple
   # family 9 and later have, in place of locks in the shader. A thread at a held lock spins up to 4 million times: in a
   # crowd that was loading in, single GPU jobs of the hair raster took 130 to 450 ms (#366, #509, #512 look alike). The same saved
@@ -413,7 +428,13 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # both with the locks and 256 MiB heaps; with all three as in v0.1.16 the title ended after 12 s. One run each, and the
   # cause is not known: an M3 Max had no error in four runs with alias visibility alone added to v0.1.15 (#562). Without
   # it far scenery can blink, as in v0.1.15 (WINMAC_WAIT_FOR_CULL=1). Each value set by hand still wins.
-  if [ "$fg_family" = 1009 ]; then d WINMAC_MTL4_ALIAS_VISIBILITY 0; fi
+  # In its place one alias barrier straight before the two programs that read the culls' counts at another address (#893).
+  # An M3 had GPU hangs in 6 of 9 runs with alias visibility on and in none of 10 with this; an M4 Pro about 0.74 GPU
+  # faults a minute without it, whatever else was set, and none in 91 minutes with it (#663). Far scenery stays steady too.
+  if [ "$fg_family" = 1009 ]; then
+    d WINMAC_MTL4_ALIAS_VISIBILITY 0
+    if [ "$WINMAC_MTL4_ALIAS_VISIBILITY" = 0 ]; then d WINMAC_MTL4_ALIAS_BEFORE 1; fi
+  fi
   if [ "${WINMAC_SET:-}" = 16gb ]; then d WINMAC_METAL_BUF_HEAP_MB 64
   elif [ "$fg_family" = 1009 ]; then d WINMAC_METAL_BUF_HEAP_MB 256
   else d WINMAC_METAL_BUF_HEAP_MB 32; fi

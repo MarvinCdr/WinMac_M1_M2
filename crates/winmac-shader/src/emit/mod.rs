@@ -1194,6 +1194,10 @@ pub struct Options {
     /// vertex like the others, and the vertex program declares them as the mesh program does, so the rasteriser
     /// clips by them as before. The shader cache keys on it.
     pub mesh_pull_clip: bool,
+    /// Mac (`WINMAC_METAL_PULL_ONCE=1`; by way of Hayt, GPL-3.0), with `mesh_pull`: each thread writes its
+    /// primitive's indices once, after its last export, instead of a culled one first and then over it. The shader
+    /// cache keys on it.
+    pub mesh_pull_once: bool,
     /// Mac (`WINMAC_METAL_PULL_LEAN=reads`; from ZverDVD's `VICTORY_METAL_PULL_LEAN`, GPL-3.0), with `mesh_pull`:
     /// the compute form writes to the scratch ring only the channels of a vertex named here ([`PullKeep`], made by
     /// [`pull_keep`] for the pipeline's pixel program); the vertex is shorter by the rest, which the vertex program
@@ -2193,6 +2197,7 @@ fn emit_form_with(
             rcp_fast: options.rcp_fast && matches!(native.stage, HwStage::Cs | HwStage::Ps),
             mesh_pull: options.mesh_pull,
             mesh_pull_clip: options.mesh_pull && options.mesh_pull_clip,
+            mesh_pull_once: options.mesh_pull && options.mesh_pull_once,
             pull_keep: options.pull_keep.filter(|_| options.mesh_pull),
             halves_order: options.halves_order,
             fast_math: options.fast_math,
@@ -3175,6 +3180,12 @@ mod tests {
         // A culled primitive and one with edge flags translate too.
         for prim in [CULL, TRIANGLE | EDGE_FLAGS] {
             triangle_mesh_with(prim, 32, on).unwrap();
+            // `Options::mesh_pull_once`: the same bindings and vertex program, other code.
+            let once = triangle_mesh_with(prim, 32, Options { mesh_pull_once: true, ..on }).unwrap();
+            let plain = triangle_mesh_with(prim, 32, on).unwrap();
+            assert_eq!((&once.root_srvs, &once.root_uavs), (&plain.root_srvs, &plain.root_uavs));
+            let (a, b) = (pull_parts(&once.dxil).unwrap(), pull_parts(&plain.dxil).unwrap());
+            assert!(a.0 == b.0 && a.1 == b.1 && a.2 != b.2);
         }
     }
 

@@ -69,6 +69,12 @@ join_reads.rs, lazy_mat_sink.rs, light_descalar.rs, loop_stop.rs, meet_together.
 tgsm_spill.rs and typed_fuse.rs (WinMac pull requests #742 and #785).
 After its tight.rs and tight-memory.h: how the memory in use is counted (crates/winmac-gpu/src/metal/governor.rs) and
 tools/metal/bridge/slot-room.h.
+A reference of the title's that is given back once only (apps/winmac/src/references.rs, changed: on by itself).
+By way of Hayt (dartersfloss), https://github.com/dartersfloss/hayt: a failed file read is tried again
+(crates/winmac-hle/src/modules/dstorage.rs), memory wakes in steps of 4 MiB (crates/winmac-gpu/src/metal/memory.rs) and ray geometry
+with no triangle keeps an address (tools/metal/bridge/mtl4-cmd-state.h); a mesh's indices written once
+(crates/winmac-shader/src/emit/lower/pull_once.rs, changed: names only) and the `chain` part of crates/winmac-gpu/src/ray_skip.rs,
+whose list of programs comes from ZverDVD.
 
 Included third-party material
 -----------------------------
@@ -148,12 +154,22 @@ Silvex
 https://github.com/zidhuship/silvex (GPL-3.0-or-later), Copyright (C) 2026 Sidharth S and the WinMac contributors:
 apps/winmac/src/mixer_direct.rs (WINMAC_MIXER_DIRECT), from the source of its engine 1.3-20.
 
+Silica
+------
+Silica (GPL-3.0-or-later), Copyright (C) Silica Dev and the WinMac contributors: compute work beside the pixels before it
+(tools/metal/bridge/beside-pixels.h: WINMAC_MTL4_BESIDE_PIXELS) and its test (crates/winmac-gpu/src/metal/tests.rs).
+
 Florida Driving Sim
 -------------------
 Florida Driving Sim v1.1.0 (GPL-3.0-or-later), Copyright (C) its contributors, itself after macbox-gdk and WinMac:
 the cap on streamed textures (crates/winmac-gpu/src/mips.rs, metal/mipcard.rs: WINMAC_METAL_MAX_TEX_DIM) and the
 choice of what a 16 GB Mac holds back (tools/macos/memory-saver.sh); which places of the title to guard
-(apps/winmac/src/title_guards.rs: WINMAC_TITLE_GUARDS), there after "Clancy".
+(apps/winmac/src/title_guards.rs: WINMAC_TITLE_GUARDS), there after "Clancy" and, for the sets of records, after
+"Darner" (recompdev/tequila, GPL-3.0-or-later).
+Sixteen fixes of the title's own faults (apps/winmac/src/stability: WINMAC_STABILITY), from Florida Driving Sim v1.6.6,
+there after PengVIn (Panzanella, GPL-3.0-or-later).
+Which lighting and reflection programs keep their bounds checks (crates/winmac-gpu/src/pipeline/metal.rs:
+WINMAC_METAL_BOUNDS_FOR).
 Rays only in rooms (crates/winmac-gpu/src/rays_indoors.rs, apps/winmac/src/camera_room.rs: WINMAC_RAYS_INDOORS): the idea
 and where the title keeps the camera's room.
 Online play (WINMAC_ONLINE): the host side of its mod interface and its pages over the game (apps/winmac/src/online,
