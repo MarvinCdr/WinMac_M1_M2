@@ -11,7 +11,7 @@
 
 > ## WinMac M1/M2 (this fork)
 >
-> **Updated to the latest version: [WinMac v0.1.22](https://github.com/sahib453/WinMac/releases/tag/v0.1.22), with our M1/M2 changes on top. Last change here: 1 Jan 2027.**
+> **Updated to the latest version: [WinMac v0.1.22](https://github.com/sahib453/WinMac/releases/tag/v0.1.22), with our M1/M2 changes on top. Last change here: 2 Jan 2027.**
 >
 > For Macs with an M1 or M2 of any kind (base, Pro, Max, Ultra; 16 GB and up). Tuned and measured on one machine, an **M2 Pro with 32 GB**; what we say about other models is an estimate unless a line says otherwise. These chips have no ray-tracing or mesh hardware, and most of our changes are about that. Our speed-ups, ray-tracing fixes and picture options are switches, **off until you turn them on**. A few fixes are always active, among them the texture memory handling of v0.1.14, kept because the newer one gave GPU faults on our M2 Pro.
 >
@@ -25,6 +25,7 @@
 >
 > **The short way** (new on 28 Dec 2026):
 >
+> 0. **Easiest: with the app ready to open.** Download **WinMac-M1-M2-….zip** from [the newest release](https://github.com/MarvinCdr/WinMac_M1_M2/releases/latest), unpack it where it can stay, and follow **START HERE.txt**: open **WinMac.app**, page **M1-M2**, *Set up this Mac*. The engine is still built on your Mac, because Apple's files cannot be handed on. Or from Terminal:
 > 1. Get this fork: [download the ZIP](https://github.com/MarvinCdr/WinMac_M1_M2/archive/refs/heads/main.zip) and unpack it where it can stay, or `git clone https://github.com/MarvinCdr/WinMac_M1_M2.git`.
 > 2. In Terminal, in that folder:
 >    ```bash
@@ -102,6 +103,7 @@
 > - **Game crash guards** are on by themselves and now repair five faults in place of three.
 > - **One more crash of the game itself** is repaired (`WINMAC_REFERENCE_FIX`, on by itself): two threads that cleared the same person or car away at once gave one entry back twice. From [HybridMac](https://github.com/TheHandsomeShr3k/HybridMac) (GPL-3.0), whose author made it happen on purpose; we have not seen it here.
 > - **Start and loading:** three repairs in the ARM64 Wine, among them one for a start that hangs with nothing on the screen, and upstream fixes still waiting to be merged there (#883, #908, #914, #917, #918, #922 and others).
+> - **The app no longer closes while it opens** (2 Jan): it asked another program for the chip's name, and if its window was drawn at that moment it waited for itself. Now it asks macOS directly.
 > - **Online** marks the servers that ask for another version of the client.
 > - **Tried, and no faster on an M2 Pro:** work beside the pixels (`WINMAC_MTL4_BESIDE_PIXELS`), *Faster meshes* one pass ahead, tile sizes by pass, left-out loads, barriers in place of new encoders, and two ideas from Hayt: mesh triangles written once (`WINMAC_METAL_PULL_ONCE`) and more ray work left out with *RT off* (`WINMAC_RAY_SKIP=activate,shadow,chain`). They stay as switches, off.
 >

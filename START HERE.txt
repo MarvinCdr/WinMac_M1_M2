@@ -1,4 +1,4 @@
-WinMac for Apple Silicon • First launch
+WinMac M1/M2 for Apple Silicon • First launch
 
 1. Extract the entire ZIP to a writable folder. Keep WinMac.app beside
    setup.sh and the other files. Double-click WinMac.app.
@@ -21,22 +21,26 @@ WinMac for Apple Silicon • First launch
    folder you extracted), and open WinMac.app again:
        xattr -dr com.apple.quarantine ~/Desktop/WinMac
 
-4. Follow the Setup page. Download Apple's Game Porting Toolkit .dmg
-   yourself (a free Apple Account is enough) and leave it in Downloads.
-   WinMac then installs its ready-built engine in a few minutes and needs
-   4 GB. Building it from source instead takes about an hour and 15 GB.
+4. Open the page M1-M2 (not Setup) and press "Set up this Mac". It
+   installs what it can and opens Apple's pages for the downloads only you
+   can make: the Game Porting Toolkit .dmg and, on macOS 27, the Metal
+   Shader Converter (a free Apple Account is enough; leave them in
+   Downloads). Then it builds WinMac: about an hour, once, and 15 GB, plus
+   20 GB for the faster native ARM64 engine on macOS 27 or newer.
+   Had it before? Press "Update M1-M2" in the sidebar instead.
 
 5. Choose the folder of your own game, outside the WinMac folder.
    It holds the .exe with appdata0.rpf, shaders.rpf and the other main .rpf
    files right beside it, not one folder up, or the game stops while loading.
    Leave the pack folder and its subfolders as they are.
-   Start with Series S. Use No rays for the highest expected frame rate,
-   or Hardware rays for fast ray tracing on supported Macs. This mode
-   automatically enables the replacement shaders.
+   Then open the page Configs M1-M2, pick your chip, GPU cores and memory,
+   with or without ray tracing, and press "Use this". On 16 GB start with
+   RT off.
 
 The first launch may show a black screen for a minute, then run at
 1–15 fps for 10 minutes or more. Water, effects and objects may be missing
 while shaders compile. When the shader counter reaches zero, quit and
 start again. Changing lighting can trigger another shader warm-up.
 
-Project: https://github.com/sahib453/WinMac
+Project: https://github.com/MarvinCdr/WinMac_M1_M2
+A fork of WinMac: https://github.com/sahib453/WinMac

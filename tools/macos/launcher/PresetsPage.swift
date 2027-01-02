@@ -75,19 +75,27 @@ struct PresetsPage: View {
     }
 
     private var pickers: some View {
-        HStack(spacing: 14) {
-            Picker("Chip", selection: Binding(get: { mac.chip }, set: { chip in
-                mac = PresetMac.here.flatMap { $0.chip == chip ? $0 : nil } ?? PresetMac(chip: chip, memory: mac.memory)
-            })) { ForEach(PresetMac.chips, id: \.name) { Text($0.name).tag($0.name) } }.fixedSize()
-            Picker("GPU cores", selection: $mac.cores) {
-                ForEach(PresetMac.chips.first { $0.name == mac.chip }?.cores ?? [], id: \.self) { Text("\($0)").tag($0) }
-            }.fixedSize()
-            Picker("Memory", selection: $mac.memory) {
-                ForEach(PresetMac.chips.first { $0.name == mac.chip }?.memory ?? [], id: \.self) { Text("\($0) GB").tag($0) }
-            }.fixedSize()
-            Picker("Ray tracing", selection: $rays) { Text("RT on").tag(true); Text("RT off").tag(false) }.pickerStyle(.segmented).fixedSize()
-            Picker("Screen", selection: $wide) { Text("MacBook 16:10").tag(false); Text("Monitor 16:9").tag(true) }.fixedSize()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) { macPickers; lookPickers }
+            VStack(alignment: .leading, spacing: 10) { HStack(spacing: 14) { macPickers }; HStack(spacing: 14) { lookPickers } }
         }
+    }
+
+    @ViewBuilder private var macPickers: some View {
+        Picker("Chip", selection: Binding(get: { mac.chip }, set: { chip in
+            mac = PresetMac.here.flatMap { $0.chip == chip ? $0 : nil } ?? PresetMac(chip: chip, memory: mac.memory)
+        })) { ForEach(PresetMac.chips, id: \.name) { Text($0.name).tag($0.name) } }.fixedSize()
+        Picker("GPU cores", selection: $mac.cores) {
+            ForEach(PresetMac.chips.first { $0.name == mac.chip }?.cores ?? [], id: \.self) { Text("\($0)").tag($0) }
+        }.fixedSize()
+        Picker("Memory", selection: $mac.memory) {
+            ForEach(PresetMac.chips.first { $0.name == mac.chip }?.memory ?? [], id: \.self) { Text("\($0) GB").tag($0) }
+        }.fixedSize()
+    }
+
+    @ViewBuilder private var lookPickers: some View {
+        Picker("Ray tracing", selection: $rays) { Text("RT on").tag(true); Text("RT off").tag(false) }.pickerStyle(.segmented).fixedSize()
+        Picker("Screen", selection: $wide) { Text("MacBook 16:10").tag(false); Text("Monitor 16:9").tag(true) }.fixedSize()
     }
 
     private func ready(_ p: Preset) -> some View {
