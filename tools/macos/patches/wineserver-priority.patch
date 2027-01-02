@@ -19,14 +19,19 @@ process above normal, 0.6 to 1.1 ms with them at BELOW_NORMAL. With the switch
 it is 19 us on average and 70 us at most. With nothing else running it took
 46 us both ways.
 
+In this fork it goes on top of wineserver-input-priority.patch, which changes the
+same place, so its lines are not those of the original.
+
 Like Wine, this patch is under the LGPL 2.1 or later. Applied by
 tools/macos/build-crossover-wine.sh.
 --- a/server/thread.c
 +++ b/server/thread.c
-@@ -272,10 +272,32 @@
- 
- #elif defined(__APPLE__)
- static unsigned int mach_ticks_per_second;
+@@ -285,6 +285,27 @@
+     self = mach_thread_self();
+     thread_policy_set( self, THREAD_EXTENDED_POLICY, (thread_policy_t)&extended, THREAD_EXTENDED_POLICY_COUNT );
+     thread_policy_set( self, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&precedence, THREAD_PRECEDENCE_POLICY_COUNT );
++    mach_port_deallocate( mach_task_self(), self );
++}
 +
 +/* WinMac: one thread answers every request, and the thread that made one waits for it. macOS runs it at
 + * rank 31, but apply_thread_priority() ranks the clients' threads from 0 to 63, so those above NORMAL in
@@ -46,12 +51,13 @@ tools/macos/build-crossover-wine.sh.
 +                       THREAD_EXTENDED_POLICY_COUNT );
 +    thread_policy_set( self, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&precedence,
 +                       THREAD_PRECEDENCE_POLICY_COUNT );
-+    mach_port_deallocate( mach_task_self(), self );
-+}
+     mach_port_deallocate( mach_task_self(), self );
+ }
  
- void init_threading(void)
+@@ -292,6 +313,7 @@
  {
      struct mach_timebase_info tb_info;
+     raise_server_thread();
 +    run_ahead_of_clients();
      if (mach_timebase_info( &tb_info ) == KERN_SUCCESS)
      {

@@ -89,6 +89,7 @@
 > - **Screens:** 2560 × 1080, 3440 × 1440 and 3456 × 2160 in the list of outputs.
 > - **Ray tracing for 16 GB Macs** (*Settings → Ray tracing → 16 GB Macs*) and **smoke in the right places**, both from earlier the same day.
 > - **Upstream's ready-built ARM64 Wine is refused here,** like its ready-built engine: it holds the original Metal bridge, without the changes of this fork. Use *Set up this Mac* on the page M1-M2.
+> - **"WinMac could not be built" on updating, fixed.** The first version of this update (`3266bb8`) stopped at `wineserver-priority.patch does not apply`, for everybody: one of upstream's new Wine patches and one of ours changed the same lines. Press *Update M1-M2* again; it goes on from there.
 > - **Same speed as before the update,** on our M2 Pro with 32 GB, same route, no frame generation, no GPU errors: *Fluid* with real rays 19.7 fps in both runs (19.7-20.0 before), *Fluid* for 16 GB Macs with RT on 24.6 and 25.7 (25.5-25.7 before). Not tried on any other Mac.
 >
 > ### New on 1 Jan 2027
